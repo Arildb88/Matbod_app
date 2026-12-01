@@ -136,7 +136,7 @@ test('password change revokes other sessions; members can be removed, leave, and
   await call(path + '/snapshot', member, undefined, 404);
   await call('/join', member, { code: unusedCode }, 404);
   await join();
-  await call(path + '/leave', owner, { confirm: true }, 409);
+  await call(path + '/leave', owner, { confirm: true, successor: null }, 409);
   await call(path + '/leave', member, { confirm: true });
   await call(path + '/snapshot', member, undefined, 404);
   await join();
@@ -231,4 +231,72 @@ test('Google and Facebook OAuth state, account linking, one-time completion and 
   const createdAgain = (await call('/oauth/finish', null, { ticket: second })).token;
   assert.notEqual(social, createdAgain);
   assert.deepEqual((await call('/stores', createdAgain)).stores, []);
+});
+
+test('ownership follows membership order, including when a member rejoins', async (t) => {
+  const call = await startTestServer(t);
+  const password = 'join-order-test';
+  const register = async (name) => (await call('/register', null, { email: name + '@example.net', password })).token;
+  const owner = await register('owner');
+  const oldestAccount = await register('oldest-account');
+  const firstMember = await register('first-member');
+  const middleMember = await register('middle-member');
+  const store = await call('/stores', owner, { name: 'Matbod' });
+  const path = '/stores/' + store.id;
+  const join = async (token) =>
+    call('/join', token, { code: (await call(path + '/invite', owner, {})).code });
+
+  await join(firstMember);
+  await join(middleMember);
+  await join(oldestAccount);
+  const { members } = await call(path + '/members', owner);
+  assert.deepEqual(members.map((member) => member.email), [
+    'owner@example.net', 'first-member@example.net', 'middle-member@example.net', 'oldest-account@example.net',
+  ]);
+  await call(path + '/leave', owner, { confirm: true, successor: members[3].id }, 409);
+  await call(path + '/leave', firstMember, { confirm: true });
+  await join(firstMember);
+  await call('/profile/delete', owner, { confirm: true, password });
+  assert.equal((await call(path + '/snapshot', middleMember)).owner, 1);
+  assert.equal((await call(path + '/snapshot', firstMember)).owner, 0);
+  await call(path + '/leave', middleMember, { confirm: true });
+  assert.equal((await call(path + '/snapshot', oldestAccount)).owner, 1);
+});
+
+test('barcode lookup uses household names first and degrades to manual entry', async (t) => {
+  const requests = [];
+  const call = await startTestServer(t, {
+    fetchProduct: async (url, options) => {
+      requests.push(url.pathname);
+      assert.equal(url.hostname, 'world.openfoodfacts.org');
+      assert.ok(options.headers['User-Agent'].startsWith('Matbod/'));
+      if (url.pathname.endsWith('4006381333931')) {
+        return Response.json({ product: { product_name: 'Generic', product_name_nb: 'Norsk varenavn' } });
+      }
+      if (url.pathname.endsWith('12345678')) return new Response(null, { status: 404 });
+      throw Error('Connection interrupted');
+    },
+  });
+  const password = 'barcode-lookup-test';
+  const owner = (await call('/register', null, { email: 'barcode@example.net', password })).token;
+  const other = (await call('/register', null, { email: 'other@example.net', password })).token;
+  const store = await call('/stores', owner, { name: 'Matbod' });
+  const path = '/stores/' + store.id;
+  const lookup = (code, token = owner, status = 200) =>
+    call(path + '/product-lookup?barcode=' + code, token, undefined, status);
+
+  await lookup('4006381333931', other, 404);
+  assert.deepEqual(requests, []);
+  assert.deepEqual(await lookup('4006381333931'), { name: 'Norsk varenavn', source: 'open-food-facts' });
+  await call(path + '/stock/add', owner, {
+    barcode: '4006381333931', name: 'Mitt navn', operationKey: 'manual-name', quantity: 1,
+  });
+  assert.deepEqual(await lookup('4006381333931'), { name: 'Mitt navn', source: 'matbod' });
+  assert.equal(requests.length, 1);
+  for (const code of ['12345678', '012345678901', 'MATBOD-1']) {
+    assert.deepEqual(await lookup(code), { name: null, source: null });
+  }
+  assert.deepEqual(requests, [
+    '/api/v3/product/4006381333931', '/api/v3/product/12345678', '/api/v3/product/0012345678901',
+  ]);
 });

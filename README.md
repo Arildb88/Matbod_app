@@ -18,7 +18,7 @@ Med Node.js 24 eller nyere:
 node server/server.mjs
 ```
 
-Serveren lytter på port 8080. Bruk `http://<serverens-lokale-IP>:8080` i appen, for eksempel `http://192.168.1.50:8080`. Fra Android-emulatoren kan du bruke `http://10.0.2.2:8080` for en server på vertsmaskinen. Kontroller forbindelsen ved å åpne samme adresse med `/health` bakerst.
+Matbod kjører i en egen container. Standardporten på verten er 8080. Hvis den er opptatt, sett for eksempel `MATBOD_HOST_PORT=8090` i `.env` og bruk port 8090 i appen. `MATBOD_BIND_IP` kan avgrense publiseringen til en bestemt lokal IP-adresse. Bruk `http://<serverens-lokale-IP>:8080` i appen, for eksempel `http://192.168.1.50:8080`. Fra Android-emulatoren kan du bruke `http://10.0.2.2:8080` for en server på vertsmaskinen. Kontroller forbindelsen ved å åpne samme adresse med `/health` bakerst.
 
 SQLite-data ligger i Docker-volumet `matbod-data`, eller i `server/data` ved direkte oppstart. `PORT`, `HOST` og `MATBOD_DATABASE` kan brukes ved direkte oppstart. Bruk lokal HTTP på et betrodd testnett. For offentlig tilgang krever appen HTTPS. Prototypen oppretter kontoer uten e-postbekreftelse eller tilbakestilling av passord.
 
@@ -66,7 +66,7 @@ Inspirasjon fra [FoodShiner](https://www.foodshiner.app/en/) og [Listonic](https
 
 Under **Husstand → Profil** kan brukere endre Matbod-passord eller slette kontoen. Etter et passordbytte logges andre enheter ut. Brukere med kun sosial innlogging håndterer passordet hos innloggingsleverandøren.
 
-Åpne tannhjulet ved en bod for å forlate den. Eieren kan se medlemmer, generere en invitasjonskode og fjerne medlemmer. Før eieren forlater en delt bod, velger eieren en etterfølger. Ved kontosletting blir det gjenværende medlemmet med lavest konto-ID automatisk eier. En bod uten andre medlemmer slettes med innholdet. Konto, økter og innloggingstilknytninger slettes fra den aktive SQLite-databasen. Avtal oppbevaring og sletting av eventuelle sikkerhetskopier separat.
+Åpne tannhjulet ved en bod for å forlate den. Eieren kan se medlemmer, generere en invitasjonskode og fjerne medlemmer. Når eieren forlater en delt bod eller sletter kontoen, overtar den som ble med først av de gjenværende. Hvis et medlem forlater boden og blir invitert inn igjen, starter medlemskapet på nytt. Eksisterende boder bruker medlemskapsrekkefølgen som ligger i SQLite ved oppgradering. En bod uten andre medlemmer slettes med innholdet. Konto, økter og innloggingstilknytninger slettes fra den aktive SQLite-databasen. Avtal oppbevaring og sletting av eventuelle sikkerhetskopier separat.
 
 ## Google- og Facebook-innlogging
 
@@ -82,3 +82,7 @@ Appen åpner en eventuell offentlig personvernerklæring som er satt i `MATBOD_P
 - [Google OAuth](https://developers.google.com/identity/protocols/oauth2/web-server)
 - [Facebook Login og Graph API](https://developers.facebook.com/docs/graph-api/get-started/)
 - [Google Plays krav til kontosletting](https://support.google.com/googleplay/android-developer/answer/13327111)
+
+## Varenavn fra strekkode
+
+Ved innlegging bruker Matbod først varenavnet som allerede er lagret i boden. For nye strekkoder kan serveren foreslå navn fra [Open Food Facts](https://world.openfoodfacts.org/), med norske navn først når de finnes. Forslaget kan redigeres. Eksternt oppslag sender bare strekkoden og Matbods User-Agent. Manglende dekning eller brudd i nettforbindelsen kan håndteres med manuell registrering. Kontroller utløpsdatoen på pakken, siden oppslaget gir produktnavnet.

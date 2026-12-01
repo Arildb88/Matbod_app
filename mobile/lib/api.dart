@@ -69,11 +69,22 @@ class MatbodApi {
   Future<Json> post(String path, [Json body = const {}]) =>
       _request('POST', path, body);
 
-  Future<Json> _request(String method, String path, [Json? body]) async {
+  Future<Json> lookupProduct(String storePath, String barcode) =>
+      _request('GET', '$storePath/product-lookup', null, {'barcode': barcode});
+
+  Future<Json> _request(
+    String method,
+    String path, [
+    Json? body,
+    Map<String, String>? query,
+  ]) async {
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 6);
     try {
       return await (() async {
-        final uri = base.replace(path: '${base.path}$path');
+        final uri = base.replace(
+          path: '${base.path}$path',
+          queryParameters: query,
+        );
         final request = await client.openUrl(method, uri);
         request.followRedirects = false;
         if (token != null) {

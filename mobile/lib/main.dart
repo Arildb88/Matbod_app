@@ -648,12 +648,32 @@ class _HomePageState extends State<HomePage> {
       'operationKey': newOperationKey(),
     };
     if (!taking) {
-      final existing = _pantry.products
+      var existing = _pantry.products
           .where((p) => p['barcode'] == barcode)
           .firstOrNull;
+      String? suggestedName;
+      if (existing == null) {
+        try {
+          final lookup = await widget.api.lookupProduct(path, barcode);
+          if (lookup['name'] case final String name) {
+            if (lookup['source'] == 'matbod') {
+              existing = {'name': name};
+            } else if (lookup['source'] == 'open-food-facts') {
+              suggestedName = name;
+            }
+          }
+        } on ApiError {
+          // Manuell registrering fungerer også uten et katalogtreff.
+        }
+      }
+      if (!context.mounted) return null;
       final details = await showDialog<Json>(
         context: context,
-        builder: (_) => _AddBatchDialog(barcode: barcode, product: existing),
+        builder: (_) => _AddBatchDialog(
+          barcode: barcode,
+          product: existing,
+          suggestedName: suggestedName,
+        ),
       );
       if (details == null) return null;
       request.addAll(details);
@@ -1174,9 +1194,14 @@ class _TextDialogState extends State<_TextDialog> {
 }
 
 class _AddBatchDialog extends StatefulWidget {
-  const _AddBatchDialog({required this.barcode, required this.product});
+  const _AddBatchDialog({
+    required this.barcode,
+    required this.product,
+    this.suggestedName,
+  });
   final String barcode;
   final Json? product;
+  final String? suggestedName;
 
   @override
   State<_AddBatchDialog> createState() => _AddBatchDialogState();
@@ -1184,7 +1209,7 @@ class _AddBatchDialog extends StatefulWidget {
 
 class _AddBatchDialogState extends State<_AddBatchDialog> {
   final _form = GlobalKey<FormState>();
-  final _name = TextEditingController();
+  late final _name = TextEditingController(text: widget.suggestedName);
   final _quantity = TextEditingController(text: '1');
   final _minimum = TextEditingController(text: '0');
   DateTime? _date;
@@ -1220,6 +1245,12 @@ class _AddBatchDialogState extends State<_AddBatchDialog> {
             const SizedBox(height: 12),
             if (widget.product == null) ...[
               _nameField(_name),
+              if (widget.suggestedName != null)
+                const Padding(
+                  padding: EdgeInsets.only(top: 6),
+                  child: Text('Navneforslag fra Open Food Facts'),
+                ),
+
               const SizedBox(height: 12),
             ],
             _numberField(_quantity, 'Antall', minimum: 1),

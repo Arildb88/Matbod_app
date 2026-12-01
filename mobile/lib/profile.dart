@@ -163,7 +163,7 @@ class _ProfilePageState extends State<ProfilePage> {
         label: 'Slett konto',
         description:
             'Kontoen slettes permanent. Boder du eier alene slettes med varene og listene. '
-            'Hvis en bod du eier har andre medlemmer, overtar ett av dem og felles innhold beholdes.',
+            'Hvis en bod du eier har andre medlemmer, overtar den som ble med først av de gjenværende, og felles innhold beholdes.',
         password: password,
         destructive: true,
       ),

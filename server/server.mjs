@@ -6,6 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { createOAuth } from './oauth.mjs';
+import { createProductCatalog } from './catalog.mjs';
 
 const derive = promisify(scrypt);
 const token = () => randomBytes(32).toString('base64url');
@@ -83,8 +84,9 @@ async function readJson(request) {
   throw new HttpError(400, 'Kunne ikke lese forespørselen.');
 }
 
-export function createMatbod({ database = ':memory:', env = process.env, exchangeOAuth } = {}) {
+export function createMatbod({ database = ':memory:', env = process.env, exchangeOAuth, fetchProduct } = {}) {
   const oauth = createOAuth(env, HttpError, exchangeOAuth);
+  const productName = createProductCatalog({ fetchProduct });
   const deletionUrl = publicLink(env.MATBOD_DELETION_URL) ??
     (publicLink(env.MATBOD_PUBLIC_URL) &&
       `${env.MATBOD_PUBLIC_URL.replace(/\/+$/, '')}/delete-account`);
@@ -157,6 +159,24 @@ export function createMatbod({ database = ':memory:', env = process.env, exchang
       db.exec('ROLLBACK');
       throw error;
     }
+  }
+
+  transaction(() => {
+    if (!all('PRAGMA table_info(members)').some((column) => column.name === 'join_order')) {
+      db.exec(`
+        ALTER TABLE members ADD COLUMN join_order INTEGER NOT NULL DEFAULT 0;
+        UPDATE members SET join_order = rowid;
+      `);
+    }
+    db.exec('CREATE UNIQUE INDEX IF NOT EXISTS members_join_order ON members(store_id, join_order)');
+  });
+
+  function addMember(storeId, userId) {
+    return run(`
+      INSERT INTO members (store_id, user_id, join_order)
+      VALUES (?, ?, (SELECT COALESCE(MAX(join_order), 0) + 1 FROM members WHERE store_id = ?))
+      ON CONFLICT (store_id, user_id) DO NOTHING
+    `, storeId, userId, storeId);
   }
 
   function moveStock(storeId, body, kind, work) {
@@ -311,20 +331,20 @@ export function createMatbod({ database = ':memory:', env = process.env, exchang
     run('DELETE FROM stores WHERE id = ?', storeId);
   }
 
-  function leaveStore(storeId, userId, ownerId, successor) {
+  function leaveStore(storeId, userId, ownerId, expectation = {}) {
     if (ownerId === userId) {
-      if (successor != null) {
-        if (successor === userId || !get('SELECT 1 FROM members WHERE store_id = ? AND user_id = ?', storeId, successor)) {
-          throw new HttpError(400, 'Velg et annet medlem som ny eier.');
-        }
-        run('UPDATE stores SET owner_id = ?, invite_hash = NULL, invite_expires_at = NULL WHERE id = ?', successor, storeId);
-      } else {
-        if (get('SELECT 1 FROM members WHERE store_id = ? AND user_id != ?', storeId, userId)) {
-          throw new HttpError(409, 'Velg ny eier før du forlater boden.');
-        }
+      const next = get(`
+        SELECT user_id FROM members
+        WHERE store_id = ? AND user_id != ? ORDER BY join_order LIMIT 1
+      `, storeId, userId)?.user_id ?? null;
+      if (Object.hasOwn(expectation, 'successor') && expectation.successor !== next) {
+        throw new HttpError(409, 'Medlemslisten har endret seg. Sjekk hvem som er neste eier, og prøv igjen.');
+      }
+      if (next === null) {
         deleteStore(storeId);
         return;
       }
+      run('UPDATE stores SET owner_id = ?, invite_hash = NULL, invite_expires_at = NULL WHERE id = ?', next, storeId);
     }
     run('DELETE FROM members WHERE store_id = ? AND user_id = ?', storeId, userId);
   }
@@ -332,8 +352,7 @@ export function createMatbod({ database = ':memory:', env = process.env, exchang
   function deleteAccount(userId) {
     transaction(() => {
       for (const store of all('SELECT id FROM stores WHERE owner_id = ?', userId)) {
-        const next = get('SELECT user_id FROM members WHERE store_id = ? AND user_id != ? ORDER BY user_id LIMIT 1', store.id, userId);
-        leaveStore(store.id, userId, userId, next?.user_id);
+        leaveStore(store.id, userId, userId);
       }
       run('DELETE FROM members WHERE user_id = ?', userId);
       run('DELETE FROM identities WHERE user_id = ?', userId);
@@ -477,7 +496,7 @@ export function createMatbod({ database = ':memory:', env = process.env, exchang
       const name = label(body.name, 'bodnavn');
       return transaction(() => {
         const id = run('INSERT INTO stores (name, owner_id) VALUES (?, ?)', name, user.id).lastInsertRowid;
-        run('INSERT INTO members VALUES (?, ?)', id, user.id);
+        addMember(id, user.id);
         run('INSERT INTO lists (store_id, name, automatic) VALUES (?, ?, 1)', id, 'Handleliste');
         return { id };
       });
@@ -490,7 +509,7 @@ export function createMatbod({ database = ':memory:', env = process.env, exchang
           digest(code), Date.now(),
         );
         if (!store) throw new HttpError(404, 'Invitasjonskoden er brukt, utløpt eller ugyldig.');
-        const joined = run('INSERT OR IGNORE INTO members VALUES (?, ?)', store.id, user.id);
+        const joined = addMember(store.id, user.id);
         if (joined.changes) {
           run('UPDATE stores SET invite_hash = NULL, invite_expires_at = NULL WHERE id = ?', store.id);
         }
@@ -498,7 +517,7 @@ export function createMatbod({ database = ':memory:', env = process.env, exchang
       });
     }
 
-    const match = /^\/stores\/(\d+)\/(snapshot|invite|leave|members|members\/remove|stock\/add|stock\/take|minimum|restock|lists|items|items\/\d+)$/.exec(path);
+    const match = /^\/stores\/(\d+)\/(snapshot|invite|leave|members|members\/remove|product-lookup|stock\/add|stock\/take|minimum|restock|lists|items|items\/\d+)$/.exec(path);
     if (!match) throw new HttpError(404, 'Fant ikke siden.');
     const storeId = Number(match[1]);
     const action = match[2];
@@ -511,8 +530,18 @@ export function createMatbod({ database = ':memory:', env = process.env, exchang
       return { members: all(`
         SELECT u.id, u.email, u.id = ? AS owner FROM members m
         JOIN users u ON u.id = m.user_id WHERE m.store_id = ?
-        ORDER BY owner DESC, u.id
+        ORDER BY owner DESC, m.join_order
       `, user.id, storeId) };
+    }
+    if (method === 'GET' && action === 'product-lookup') {
+      const code = barcode(url.searchParams.get('barcode'));
+      const known = get('SELECT name FROM products WHERE store_id = ? AND barcode = ?', storeId, code);
+      if (known) return { name: known.name, source: 'matbod' };
+      const name = await productName(code);
+      if (!get('SELECT 1 FROM members WHERE store_id = ? AND user_id = ?', storeId, user.id)) {
+        throw new HttpError(404, 'Du har ikke tilgang til denne boden.');
+      }
+      return { name, source: name ? 'open-food-facts' : null };
     }
     if (action === 'members') throw new HttpError(403, 'Bodens eier kan se medlemslisten.');
     if (method === 'GET' && action === 'snapshot') return { ...snapshot(storeId), owner: Number(store.owner_id === user.id) };
@@ -521,9 +550,10 @@ export function createMatbod({ database = ':memory:', env = process.env, exchang
     switch (action) {
       case 'leave': {
         if (body.confirm !== true) throw new HttpError(400, 'Bekreft at du vil forlate boden.');
-        const successor = body.successor == null ? null : countId(body.successor);
+        const expectation = Object.hasOwn(body, 'successor') ?
+          { successor: body.successor === null ? null : countId(body.successor) } : {};
         return transaction(() => {
-          leaveStore(storeId, user.id, store.owner_id, successor);
+          leaveStore(storeId, user.id, store.owner_id, expectation);
           return {};
         });
       }

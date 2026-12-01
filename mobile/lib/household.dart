@@ -97,44 +97,34 @@ class _HouseholdPageState extends State<HouseholdPage> {
   }
 
   Future<void> _leave() async {
-    int? successor;
-    final members =
-        _members?.where((member) => member['owner'] != 1).toList() ?? [];
-    if (members.isNotEmpty) {
-      successor = await showDialog<int>(
-        context: context,
-        builder: (context) => SimpleDialog(
-          title: const Text('Velg ny eier før du forlater boden'),
-          children: [
-            for (final member in members)
-              SimpleDialogOption(
-                onPressed: () => Navigator.pop(context, member['id'] as int),
-                child: Text(member['email'] as String),
-              ),
-            SimpleDialogOption(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('Avbryt'),
-            ),
-          ],
-        ),
-      );
-      if (!mounted || successor == null) return;
+    final next = _members?.where((member) => member['owner'] != 1).firstOrNull;
+    final String message;
+    if (!_owner) {
+      message = 'Du mister tilgang til boden og de delte listene.';
+    } else if (next == null) {
+      message = 'Du er eneste medlem. Boden og innholdet blir slettet.';
+    } else {
+      message =
+          '${next['email']} ble med først av de gjenværende og overtar som eier.';
     }
     if (!await _confirm(
           'Forlate ${widget.store['name']}?',
-          _owner && members.isEmpty
-              ? 'Du er eneste medlem. Boden og innholdet blir slettet.'
-              : 'Du mister tilgang til boden og de delte listene.',
+          message,
           'Forlat bod',
         ) ||
         !mounted) {
       return;
     }
     await _run(() async {
-      await widget.api.post('$_path/leave', {
-        'confirm': true,
-        'successor': successor,
-      });
+      try {
+        await widget.api.post('$_path/leave', {
+          'confirm': true,
+          if (_owner) 'successor': next?['id'],
+        });
+      } on ApiError catch (error) {
+        if (_owner && error.status == 409) await _loadMembers();
+        rethrow;
+      }
       if (mounted) Navigator.pop(context, true);
     });
   }
