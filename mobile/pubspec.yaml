@@ -1,7 +1,7 @@
 name: matbod
 description: "Delt matbod og handlelister."
 publish_to: 'none'
-version: 0.3.0+3
+version: 0.3.1+4
 
 environment:
   sdk: ^3.14.0

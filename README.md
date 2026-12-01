@@ -34,7 +34,7 @@ flutter run
 flutter build apk --release --target-platform android-arm64
 ```
 
-APK-en havner i `mobile/build/app/outputs/flutter-apk/app-release.apk` og bruker en testnøkkel. En eventuell Play Store-versjon krever egen signering. Du kan forhåndsutfylle serveren med `--dart-define=MATBOD_API_URL=https://matbod.example.no`.
+APK-en havner i `mobile/build/app/outputs/flutter-apk/app-release.apk`. For direkte testing uten opplastingsnøkkel kan du bygge en signert test-APK med `flutter build apk --debug`. Se avsnittet om Google Play for signering av en utgivelse. Du kan forhåndsutfylle serveren med `--dart-define=MATBOD_API_URL=https://matbod.example.no`.
 
 På iPhone kreves macOS, Xcode og en valgt signeringskonto for `Runner`. iOS-prosjektet har kamera- og lokalnettstillatelser klargjort.
 
@@ -134,3 +134,31 @@ Koble en offentlig HTTPS-adresse, for eksempel `https://matbod-review.tempo100.e
 > Open Matbod and enter https://matbod-review.tempo100.eu in the Server address field. Sign in with the email and password provided. Open Matbod Demo to review pantry inventory and shared shopping lists. To test stock removal without a physical scanner, choose Ta ut → Ekstern strekkodeskanner → Skriv inn strekkode and enter 11111111. Profile and household management are available under Husstand. To test account deletion or changing the password, register a separate disposable account on the same server so that these review credentials remain usable.
 
 [Google Plays krav til innlogging under gjennomgang](https://support.google.com/googleplay/android-developer/answer/15748846)
+
+## Last opp en AAB til Google Play
+
+Bruk en egen opplastingsnøkkel for Matbod. Hvis Google Play allerede har registrert et opplastingssertifikat for `no.arildb.matbod`, bruk den tilhørende nøkkelen. Ellers kan du opprette en på Windows i PowerShell:
+
+```powershell
+keytool -genkeypair -v -keystore "$env:USERPROFILE\matbod-upload.jks" -storetype JKS -alias upload -keyalg RSA -keysize 2048 -validity 10000
+```
+
+Hvis `keytool` ikke finnes i PATH, bruk Java-verktøyet i Android Studio, for eksempel `& "C:\Program Files\Android\Android Studio\jbr\bin\keytool.exe"` med de samme argumentene.
+
+Kopier `mobile/android/key.properties.example` til `mobile/android/key.properties`. Fyll inn filsti, passord og alias lokalt. Bruk skråstreker som `C:/Users/dittnavn/matbod-upload.jks` i filstien. Behold en sikkerhetskopi av nøkkelen, og hold både nøkkel og `key.properties` utenfor Git.
+
+Bygg fra `mobile`:
+
+```powershell
+flutter pub get
+flutter build appbundle --release
+```
+
+Filen ligger i `mobile/build/app/outputs/bundle/release/app-release.aab`. Hver ny opplasting på samme pakkenavn må ha en høyere versjonskode enn tidligere opplastinger. Gradle bygger en usignert AAB hvis `key.properties` mangler. Du kan signere en usignert bunt lokalt med JDK-verktøyene:
+
+```powershell
+jarsigner -keystore "$env:USERPROFILE\matbod-upload.jks" -signedjar .\Matbod-Play.aab .\Matbod-unsigned.aab upload
+jarsigner -verify .\Matbod-Play.aab
+```
+
+Last opp den signerte bunten i Play Console. La Google Play håndtere signeringsnøkkelen som brukes til distribusjon.

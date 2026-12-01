@@ -1,0 +1,6 @@
+# Copy to key.properties locally. Keep the keystore and credentials private.
+# Use forward slashes in paths, including on Windows.
+storeFile=C:/path/to/matbod-upload.jks
+storePassword=
+keyAlias=upload
+keyPassword=
