@@ -9,6 +9,8 @@ import 'package:flutter_localizations/flutter_localizations.dart'
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'api.dart';
+import 'household.dart';
+import 'profile.dart';
 import 'scanner.dart';
 
 void main() => runApp(const MatbodApp());
@@ -134,20 +136,78 @@ class _SignInPageState extends State<SignInPage> {
   bool _busy = false;
   bool _showServer = false;
   String? _error;
+  Json _options = const {};
+  Timer? _serverDebounce;
+  bool _social = false;
+  int _loginVersion = 0;
 
   @override
   void initState() {
     super.initState();
     _server = TextEditingController(text: widget.address);
     _showServer = widget.address.isEmpty;
+    if (!_showServer) unawaited(_checkOptions());
   }
 
   @override
   void dispose() {
+    _serverDebounce?.cancel();
     _server.dispose();
     _email.dispose();
     _password.dispose();
     super.dispose();
+  }
+
+  Future<void> _checkOptions() async {
+    final address = _server.text;
+    Json options = const {};
+    try {
+      final api = MatbodApi(MatbodApi.parseAddress(address));
+      options = await api.get('/auth/options');
+      if (!api.supportsSocialLogin) options.remove('providers');
+    } on ApiError {
+      // E-postinnlogging kan fortsatt brukes mot eldre servere.
+    }
+    if (mounted && address == _server.text) setState(() => _options = options);
+  }
+
+  Future<void> _socialLogin(String provider) async {
+    if (_busy) return;
+    final version = ++_loginVersion;
+    setState(() {
+      _busy = true;
+      _social = true;
+      _error = null;
+    });
+    try {
+      final api = MatbodApi(MatbodApi.parseAddress(_server.text));
+      final flow = await api.post('/oauth/start', {'provider': provider});
+      if (!mounted || version != _loginVersion) return;
+      final result = await completeSocialLogin(
+        api,
+        flow,
+        () => mounted && version == _loginVersion,
+      );
+      if (result != null && mounted && version == _loginVersion) {
+        setState(() => _social = false);
+        await widget.onLogin(api.base, result['token'] as String);
+      }
+    } catch (error) {
+      if (mounted && version == _loginVersion) {
+        setState(
+          () => _error = error is ApiError
+              ? error.message
+              : 'Kunne ikke fullføre innloggingen.',
+        );
+      }
+    } finally {
+      if (mounted && version == _loginVersion) {
+        setState(() {
+          _busy = false;
+          _social = false;
+        });
+      }
+    }
   }
 
   Future<void> _submit() async {
@@ -216,6 +276,14 @@ class _SignInPageState extends State<SignInPage> {
                   controller: _server,
                   enabled: !_busy,
                   keyboardType: TextInputType.url,
+                  onChanged: (_) {
+                    setState(() => _options = const {});
+                    _serverDebounce?.cancel();
+                    _serverDebounce = Timer(
+                      const Duration(milliseconds: 500),
+                      _checkOptions,
+                    );
+                  },
                   decoration: const InputDecoration(
                     labelText: 'Serveradresse',
                     hintText: 'http://192.168.1.50:8080',
@@ -277,6 +345,49 @@ class _SignInPageState extends State<SignInPage> {
                   _register ? 'Har allerede konto' : 'Opprett en konto',
                 ),
               ),
+              for (final provider
+                  in (_options['providers'] as List? ?? const [])
+                      .cast<String>())
+                OutlinedButton(
+                  onPressed: _busy ? null : () => _socialLogin(provider),
+                  child: Text('Fortsett med ${providerName(provider)}'),
+                ),
+              if (_social)
+                ListTile(
+                  title: const Text(
+                    'Fullfør i nettleseren og gå tilbake til Matbod.',
+                  ),
+                  trailing: TextButton(
+                    onPressed: () => setState(() {
+                      _loginVersion++;
+                      _busy = false;
+                      _social = false;
+                    }),
+                    child: const Text('Avbryt'),
+                  ),
+                ),
+              for (final entry in {
+                'privacyUrl': 'Personvern',
+                'deletionUrl': 'Slett konto på nett',
+              }.entries)
+                if (_options[entry.key] case final String url)
+                  TextButton(
+                    onPressed: _busy
+                        ? null
+                        : () async {
+                            try {
+                              if (await openPublicPage(url)) return;
+                            } on Exception {
+                              // Vis samme melding når nettleseren ikke kan åpnes.
+                            }
+                            if (mounted) {
+                              setState(
+                                () => _error = 'Kunne ikke åpne nettsiden.',
+                              );
+                            }
+                          },
+                    child: Text(entry.value),
+                  ),
               if (!_showServer)
                 TextButton(
                   onPressed: _busy
@@ -339,6 +450,7 @@ class _HomePageState extends State<HomePage> {
     try {
       final result = await widget.api.get('/stores');
       if (!mounted) return;
+      _refreshVersion++;
       final stores = rows(result, 'stores');
       final selected = preferred ?? _store?['id'];
       final store =
@@ -371,18 +483,27 @@ class _HomePageState extends State<HomePage> {
     if (_store == null) return;
     final version = ++_refreshVersion;
     try {
-      final pantry = Pantry.fromJson(
-        await widget.api.get('$_storePath/snapshot'),
-      );
+      final data = await widget.api.get('$_storePath/snapshot');
+      final pantry = Pantry.fromJson(data);
       if (!mounted || version != _refreshVersion) return;
       setState(() {
         _pantry = pantry;
+        if (data['owner'] case final int owner) {
+          _store = {..._store!, 'owner': owner};
+          _stores = _stores
+              .map((store) => store['id'] == _store!['id'] ? _store! : store)
+              .toList();
+        }
         _listId ??= pantry.lists.firstOrNull?['id'] as int?;
         _error = null;
         _loading = false;
       });
     } catch (error) {
       if (!mounted || version != _refreshVersion) return;
+      if (error is ApiError && error.status == 404) {
+        await _loadStores();
+        return;
+      }
       if (error is ApiError && error.status == 401) {
         Navigator.of(context).popUntil((route) => route.isFirst);
         await widget.onLogout(revoke: false);
@@ -431,12 +552,12 @@ class _HomePageState extends State<HomePage> {
     });
   }
 
-  Future<void> _invite() => _write(() async {
-    final result = await widget.api.post('$_storePath/invite');
-    if (!mounted) return;
+  Future<void> _invite(int storeId, BuildContext pageContext) async {
+    final result = await widget.api.post('/stores/$storeId/invite');
+    if (!pageContext.mounted) return;
     final code = result['code'] as String;
     await showDialog<void>(
-      context: context,
+      context: pageContext,
       builder: (dialogContext) => AlertDialog(
         title: const Text('Inviter til boden'),
         content: Column(
@@ -474,7 +595,7 @@ class _HomePageState extends State<HomePage> {
         ],
       ),
     );
-  });
+  }
 
   Future<void> _scan(bool taking) async {
     final source = await showModalBottomSheet<ScanSource>(
@@ -869,11 +990,40 @@ class _HomePageState extends State<HomePage> {
     ),
   );
 
+  Future<void> _openHousehold(Json store) async {
+    final changed = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        builder: (pageContext) => HouseholdPage(
+          api: widget.api,
+          store: store,
+          onInvite: () => _invite(store['id'] as int, pageContext),
+        ),
+      ),
+    );
+    if (mounted && changed == true) await _loadStores();
+  }
+
+  Future<void> _openProfile() => Navigator.of(context).push<void>(
+    MaterialPageRoute(
+      builder: (_) => ProfilePage(
+        api: widget.api,
+        onDeleted: () => widget.onLogout(revoke: false),
+        onHousehold: _openHousehold,
+      ),
+    ),
+  );
+
   Widget _account() => _content([
     Text('Husstand', style: Theme.of(context).textTheme.headlineMedium),
     const SizedBox(height: 10),
     if (_email.isNotEmpty)
-      ListTile(leading: const Icon(Icons.person_outline), title: Text(_email)),
+      ListTile(
+        leading: const Icon(Icons.person_outline),
+        title: const Text('Profil'),
+        subtitle: Text(_email),
+        trailing: const Icon(Icons.chevron_right),
+        onTap: _openProfile,
+      ),
     for (final store in _stores)
       Card(
         child: ListTile(
@@ -886,13 +1036,11 @@ class _HomePageState extends State<HomePage> {
           title: Text(store['name'] as String),
           subtitle: Text(store['owner'] == 1 ? 'Eier' : 'Medlem'),
           onTap: _writing ? null : () => _loadStores(store['id'] as int),
-          trailing: store['id'] == _store?['id'] && store['owner'] == 1
-              ? IconButton(
-                  icon: const Icon(Icons.person_add_alt_1),
-                  tooltip: 'Inviter til boden',
-                  onPressed: _writing ? null : _invite,
-                )
-              : null,
+          trailing: IconButton(
+            icon: const Icon(Icons.settings_outlined),
+            tooltip: 'Innstillinger for ${store['name']}',
+            onPressed: _writing ? null : () => _openHousehold(store),
+          ),
         ),
       ),
     const SizedBox(height: 12),

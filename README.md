@@ -61,3 +61,24 @@ flutter test
 ```
 
 Inspirasjon fra [FoodShiner](https://www.foodshiner.app/en/) og [Listonic](https://help.listonic.com/sharing). Matbod lagrer egne delte lister og husker varenavn per bod.
+
+## Profil og husstand
+
+Under **Husstand → Profil** kan brukere endre Matbod-passord eller slette kontoen. Etter et passordbytte logges andre enheter ut. Brukere med kun sosial innlogging håndterer passordet hos innloggingsleverandøren.
+
+Åpne tannhjulet ved en bod for å forlate den. Eieren kan se medlemmer, generere en invitasjonskode og fjerne medlemmer. Før eieren forlater en delt bod, velger eieren en etterfølger. Ved kontosletting blir det gjenværende medlemmet med lavest konto-ID automatisk eier. En bod uten andre medlemmer slettes med innholdet. Konto, økter og innloggingstilknytninger slettes fra den aktive SQLite-databasen. Avtal oppbevaring og sletting av eventuelle sikkerhetskopier separat.
+
+## Google- og Facebook-innlogging
+
+E-post og passord fungerer med lokalnettsadressen. Sosial innlogging åpner standardnettleseren og bruker en HTTPS-adresse som når API-et på hjemmeserveren. Legg API-et bak en HTTPS-reverse proxy med et sertifikat telefonen stoler på. Unngå å eksponere port 8080 direkte på internett. Gi proxyen tilgang til API-et og bruk for eksempel `https://matbod.ditt-domene.no` i appen.
+
+1. Kopier `.env.example` til `.env` på hjemmeserveren. Sett `MATBOD_PUBLIC_URL` til den samme HTTPS-adressen.
+2. **Google.** Opprett en OAuth-klient av typen **Web application** i Google Cloud. Registrer `https://matbod.ditt-domene.no/oauth/google/callback` som autorisert omdirigeringsadresse. Legg klient-ID og hemmelighet inn i `.env`. Hvis OAuth-appen står i testmodus, legg inn begge Google-kontoene som testbrukere.
+3. **Facebook.** Opprett en Meta-app med Facebook Login, og registrer `https://matbod.ditt-domene.no/oauth/facebook/callback` som gyldig OAuth-omdirigeringsadresse. Sett app-ID, apphemmelighet og Graph API-versjonen fra appoppsettet, for eksempel i formatet `vNN.N`. I utviklingsmodus må testkontoene ha tilgang til Meta-appen.
+4. Start serveren på nytt med `docker compose up -d --build`. Åpne appen og fyll inn HTTPS-adressen. Innloggingsknapper vises for konfigurerte leverandører. Har du allerede en konto fra prototypen, logg inn først og bruk **Koble til Google/Facebook** i profilen for å beholde kontoen og bodtilgangen.
+
+Appen åpner en eventuell offentlig personvernerklæring som er satt i `MATBOD_PRIVACY_URL`. API-et leverer en side for sletting på `/delete-account`. Når HTTPS-serveren er offentlig tilgjengelig, kan denne adressen legges inn i Play Console. Ved bruk av en annen offentlig sletteside kan `MATBOD_DELETION_URL` overstyre lenken i appen. Hvis eksterne testere skal logge inn, trenger de tilgang til Matbod-serveren.
+
+- [Google OAuth](https://developers.google.com/identity/protocols/oauth2/web-server)
+- [Facebook Login og Graph API](https://developers.facebook.com/docs/graph-api/get-started/)
+- [Google Plays krav til kontosletting](https://support.google.com/googleplay/android-developer/answer/13327111)

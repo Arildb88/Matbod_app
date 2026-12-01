@@ -36,3 +36,6 @@ google-services.json
 
 # Matbod data
 /server/data/
+
+# Local OAuth and deployment settings
+/.env

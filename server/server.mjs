@@ -1,10 +1,11 @@
 import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { dirname, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
+import { createOAuth } from './oauth.mjs';
 
 const derive = promisify(scrypt);
 const token = () => randomBytes(32).toString('base64url');
@@ -45,6 +46,15 @@ function countId(value) {
   return value;
 }
 
+function publicLink(value) {
+  try {
+    const uri = new URL(value);
+    return uri.protocol === 'https:' && !uri.username && !uri.password ? uri.href : null;
+  } catch {
+    return null;
+  }
+}
+
 function expiry(value) {
   if (value == null) return null;
   if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)) {
@@ -73,7 +83,11 @@ async function readJson(request) {
   throw new HttpError(400, 'Kunne ikke lese forespørselen.');
 }
 
-export function createMatbod({ database = ':memory:' } = {}) {
+export function createMatbod({ database = ':memory:', env = process.env, exchangeOAuth } = {}) {
+  const oauth = createOAuth(env, HttpError, exchangeOAuth);
+  const deletionUrl = publicLink(env.MATBOD_DELETION_URL) ??
+    (publicLink(env.MATBOD_PUBLIC_URL) &&
+      `${env.MATBOD_PUBLIC_URL.replace(/\/+$/, '')}/delete-account`);
   if (database !== ':memory:') mkdirSync(dirname(database), { recursive: true });
   const db = new DatabaseSync(database);
   db.exec(`
@@ -83,6 +97,11 @@ export function createMatbod({ database = ':memory:' } = {}) {
     CREATE TABLE IF NOT EXISTS users (
       id INTEGER PRIMARY KEY, email TEXT UNIQUE NOT NULL,
       salt TEXT NOT NULL, password_hash TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS identities (
+      provider TEXT NOT NULL, subject TEXT NOT NULL,
+      user_id INTEGER NOT NULL REFERENCES users(id),
+      PRIMARY KEY (provider, subject), UNIQUE (user_id, provider)
     );
     CREATE TABLE IF NOT EXISTS sessions (
       token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id),
@@ -199,6 +218,25 @@ export function createMatbod({ database = ':memory:' } = {}) {
   const authAttempts = new Map();
   let activeAuth = 0;
   async function authenticate(action, request, body) {
+    return limitPassword(request, async () => {
+      const email = label(body.email, 'e-post', 254).toLowerCase();
+      const password = validPassword(body.password);
+      if (!validEmail(email)) throw new HttpError(400, 'Bruk en gyldig e-postadresse.');
+      let user = get('SELECT * FROM users WHERE email = ?', email);
+      if (action === 'register') {
+        const { salt, hash } = await hashPassword(password);
+        const saved = run('INSERT OR IGNORE INTO users (email, salt, password_hash) VALUES (?, ?, ?)', email, salt, hash);
+        if (!saved.changes) throw new HttpError(409, 'E-postadressen er allerede registrert.');
+        user = { id: saved.lastInsertRowid, email };
+      } else {
+        await verifyPassword(user, password);
+        assertAccountUnchanged(user);
+      }
+      return issueSession(user);
+    });
+  }
+
+  async function limitPassword(request, work) {
     const now = Date.now();
     for (const [ip, entry] of authAttempts) {
       if (entry.until <= now) authAttempts.delete(ip);
@@ -212,66 +250,228 @@ export function createMatbod({ database = ':memory:' } = {}) {
     authAttempts.set(ip, entry);
     activeAuth++;
     try {
-      const email = label(body.email, 'e-post', 254).toLowerCase();
-      const password = body.password;
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ||
-          typeof password !== 'string' || password.length < 8 || password.length > 200) {
-        throw new HttpError(400, 'Bruk gyldig e-post og et passord på 8–200 tegn.');
-      }
-      let user = get('SELECT * FROM users WHERE email = ?', email);
-      if (action === 'register') {
-        const salt = randomBytes(16).toString('hex');
-        const hash = (await derive(password, salt, 64)).toString('hex');
-        const saved = run(
-          'INSERT OR IGNORE INTO users (email, salt, password_hash) VALUES (?, ?, ?)', email, salt, hash,
-        );
-        if (!saved.changes) throw new HttpError(409, 'E-postadressen er allerede registrert.');
-        user = { id: saved.lastInsertRowid, email };
-      } else {
-        const actual = await derive(password, user?.salt ?? 'matbod-placeholder', 64);
-        const expected = Buffer.from(user?.password_hash ?? '00'.repeat(64), 'hex');
-        if (!timingSafeEqual(actual, expected) || !user) {
-          throw new HttpError(401, 'Feil e-post eller passord.');
-        }
-      }
-      const session = token();
-      run('DELETE FROM sessions WHERE expires_at <= ?', now);
-      run('INSERT INTO sessions VALUES (?, ?, ?)', digest(session), user.id, now + 30 * 86400_000);
-      return { token: session, email: user.email };
+      return await work();
     } finally {
       activeAuth--;
     }
   }
 
+  function issueSession(user) {
+    const now = Date.now();
+    const session = token();
+    run('DELETE FROM sessions WHERE expires_at <= ?', now);
+    run('INSERT INTO sessions VALUES (?, ?, ?)', digest(session), user.id, now + 30 * 86400_000);
+    return { token: session, email: user.email };
+  }
+
+  function validEmail(email) {
+    return typeof email === 'string' && email.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+  }
+
+  function validPassword(value) {
+    if (typeof value !== 'string' || value.length < 8 || value.length > 200) {
+      throw new HttpError(400, 'Bruk et passord på 8–200 tegn.');
+    }
+    return value;
+  }
+
+  async function hashPassword(password) {
+    const salt = randomBytes(16).toString('hex');
+    return { salt, hash: (await derive(password, salt, 64)).toString('hex') };
+  }
+
+  async function verifyPassword(user, value) {
+    const password = validPassword(value);
+    const actual = await derive(password, user?.salt || 'matbod-placeholder', 64);
+    const expected = Buffer.from(user?.password_hash || '00'.repeat(64), 'hex');
+    if (!timingSafeEqual(actual, expected) || !user?.password_hash) {
+      throw new HttpError(401, 'Feil e-post eller passord.');
+    }
+  }
+
+  function assertAccountUnchanged(user, sessionHash) {
+    const current = get('SELECT password_hash FROM users WHERE id = ?', user.id);
+    const session = !sessionHash || get(
+      'SELECT 1 FROM sessions WHERE token_hash = ? AND user_id = ? AND expires_at > ?',
+      sessionHash, user.id, Date.now(),
+    );
+    if (!current || current.password_hash !== user.password_hash || !session) {
+      throw new HttpError(401, 'Logg inn på nytt.');
+    }
+  }
+
+  function deleteStore(storeId) {
+    run('DELETE FROM restock_checks WHERE product_id IN (SELECT id FROM products WHERE store_id = ?)', storeId);
+    run('DELETE FROM batches WHERE product_id IN (SELECT id FROM products WHERE store_id = ?)', storeId);
+    run('DELETE FROM products WHERE store_id = ?', storeId);
+    run('DELETE FROM list_items WHERE list_id IN (SELECT id FROM lists WHERE store_id = ?)', storeId);
+    run('DELETE FROM lists WHERE store_id = ?', storeId);
+    run('DELETE FROM stock_operations WHERE store_id = ?', storeId);
+    run('DELETE FROM members WHERE store_id = ?', storeId);
+    run('DELETE FROM stores WHERE id = ?', storeId);
+  }
+
+  function leaveStore(storeId, userId, ownerId, successor) {
+    if (ownerId === userId) {
+      if (successor != null) {
+        if (successor === userId || !get('SELECT 1 FROM members WHERE store_id = ? AND user_id = ?', storeId, successor)) {
+          throw new HttpError(400, 'Velg et annet medlem som ny eier.');
+        }
+        run('UPDATE stores SET owner_id = ?, invite_hash = NULL, invite_expires_at = NULL WHERE id = ?', successor, storeId);
+      } else {
+        if (get('SELECT 1 FROM members WHERE store_id = ? AND user_id != ?', storeId, userId)) {
+          throw new HttpError(409, 'Velg ny eier før du forlater boden.');
+        }
+        deleteStore(storeId);
+        return;
+      }
+    }
+    run('DELETE FROM members WHERE store_id = ? AND user_id = ?', storeId, userId);
+  }
+
+  function deleteAccount(userId) {
+    transaction(() => {
+      for (const store of all('SELECT id FROM stores WHERE owner_id = ?', userId)) {
+        const next = get('SELECT user_id FROM members WHERE store_id = ? AND user_id != ? ORDER BY user_id LIMIT 1', store.id, userId);
+        leaveStore(store.id, userId, userId, next?.user_id);
+      }
+      run('DELETE FROM members WHERE user_id = ?', userId);
+      run('DELETE FROM identities WHERE user_id = ?', userId);
+      run('DELETE FROM sessions WHERE user_id = ?', userId);
+      run('DELETE FROM users WHERE id = ?', userId);
+    });
+  }
+
+  function finishOAuth(ticket) {
+    const flow = oauth.finish(ticket);
+    if (!flow) return { pending: true };
+    const { id: provider, info: { subject, email }, linkUser, sessionHash } = flow;
+    return transaction(() => {
+      const identity = get('SELECT user_id FROM identities WHERE provider = ? AND subject = ?', provider, subject);
+      if (linkUser != null) {
+        if (!get('SELECT 1 FROM sessions WHERE token_hash = ? AND user_id = ? AND expires_at > ?',
+            sessionHash, linkUser, Date.now())) throw new HttpError(401, 'Logg inn på nytt.');
+        if (identity?.user_id === linkUser) return { linked: true };
+        if (identity || get('SELECT 1 FROM identities WHERE user_id = ? AND provider = ?', linkUser, provider)) {
+          throw new HttpError(409, 'Denne innloggingsmetoden er allerede knyttet til en konto.');
+        }
+        run('INSERT INTO identities VALUES (?, ?, ?)', provider, subject, linkUser);
+        return { linked: true };
+      }
+      if (identity) return issueSession(get('SELECT id, email FROM users WHERE id = ?', identity.user_id));
+      if (!validEmail(email)) {
+        throw new HttpError(400, 'Innloggingsleverandøren delte ingen e-postadresse. Opprett Matbod-konto og koble til leverandøren fra profilen.');
+      }
+      const normalized = email.toLowerCase();
+      if (get('SELECT 1 FROM users WHERE email = ?', normalized)) {
+        throw new HttpError(409, 'En konto bruker allerede denne e-postadressen. Logg inn som før og koble til den nye metoden fra profilen.');
+      }
+      const id = run("INSERT INTO users (email, salt, password_hash) VALUES (?, '', '')", normalized).lastInsertRowid;
+      run('INSERT INTO identities VALUES (?, ?, ?)', provider, subject, id);
+      return issueSession({ id, email: normalized });
+    });
+  }
+
+  function userStores(userId) {
+    return all(`
+      SELECT s.id, s.name, s.owner_id = ? AS owner
+      FROM stores s JOIN members m ON m.store_id = s.id
+      WHERE m.user_id = ? ORDER BY s.id
+    `, userId, userId);
+  }
+
   async function route(request) {
-    const path = new URL(request.url, 'http://localhost').pathname;
+    const url = new URL(request.url, 'http://localhost');
+    const path = url.pathname;
     const method = request.method;
     if (method === 'GET' && path === '/health') return { ok: true };
+    if (method === 'GET' && ['/delete-account', '/delete-account.js'].includes(path)) {
+      const script = path.endsWith('.js');
+      return {
+        page: readFileSync(new URL(script ? './delete-account.js' : './delete-account.html', import.meta.url)),
+        type: script ? 'text/javascript' : 'text/html',
+      };
+    }
     const body = method === 'POST' ? await readJson(request) : {};
     if (method === 'POST' && ['/register', '/login'].includes(path)) {
       return authenticate(path.slice(1), request, body);
     }
 
+    if (method === 'GET' && path === '/auth/options') {
+      return {
+        providers: oauth.available,
+        privacyUrl: publicLink(env.MATBOD_PRIVACY_URL),
+        deletionUrl,
+      };
+    }
+    if (method === 'POST' && path === '/oauth/start') return oauth.start(body.provider);
+    if (method === 'POST' && path === '/oauth/finish') return finishOAuth(body.ticket);
+    const callback = /^\/oauth\/(google|facebook)\/callback$/.exec(path);
+    if (method === 'GET' && callback) {
+      const ok = await oauth.callback(callback[1], url.searchParams);
+      return { html: ok ?
+        'Innloggingen er bekreftet. Gå tilbake til Matbod for å fullføre.' :
+        'Innloggingen ble avbrutt eller kunne ikke fullføres. Gå tilbake til Matbod og prøv igjen.' };
+    }
+
     const rawToken = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(request.headers.authorization ?? '')?.[1];
     const tokenHash = rawToken && digest(rawToken);
     const user = tokenHash && get(
-      `SELECT u.id, u.email FROM users u JOIN sessions s ON s.user_id = u.id
+      `SELECT u.* FROM users u JOIN sessions s ON s.user_id = u.id
        WHERE s.token_hash = ? AND s.expires_at > ?`, tokenHash, Date.now(),
     );
     if (!user) throw new HttpError(401, 'Logg inn på nytt.');
+    if (method === 'GET' && path === '/profile') {
+      return {
+        email: user.email, hasPassword: Boolean(user.password_hash),
+        stores: userStores(user.id),
+        providers: oauth.available,
+        linked: all('SELECT provider FROM identities WHERE user_id = ?', user.id).map((row) => row.provider),
+        privacyUrl: publicLink(env.MATBOD_PRIVACY_URL),
+        deletionUrl,
+      };
+    }
+    if (method === 'POST' && path === '/profile/link') {
+      if (!user.password_hash) return oauth.start(body.provider, user.id, tokenHash);
+      return limitPassword(request, async () => {
+        await verifyPassword(user, body.password);
+        assertAccountUnchanged(user, tokenHash);
+        return oauth.start(body.provider, user.id, tokenHash);
+      });
+    }
+    if (method === 'POST' && path === '/profile/password') {
+      if (!user.password_hash) throw new HttpError(400, 'Denne kontoen bruker sosial innlogging.');
+      return limitPassword(request, async () => {
+        const next = validPassword(body.newPassword);
+        await verifyPassword(user, body.password);
+        const { salt, hash } = await hashPassword(next);
+        return transaction(() => {
+          assertAccountUnchanged(user, tokenHash);
+          run('UPDATE users SET salt = ?, password_hash = ? WHERE id = ?', salt, hash, user.id);
+          run('DELETE FROM sessions WHERE user_id = ? AND token_hash != ?', user.id, tokenHash);
+          return {};
+        });
+      });
+    }
+    if (method === 'POST' && path === '/profile/delete') {
+      if (body.confirm !== true) throw new HttpError(400, 'Bekreft at du vil slette kontoen.');
+      if (user.password_hash) {
+        return limitPassword(request, async () => {
+          await verifyPassword(user, body.password);
+          assertAccountUnchanged(user, tokenHash);
+          deleteAccount(user.id);
+          return {};
+        });
+      }
+      deleteAccount(user.id);
+      return {};
+    }
     if (method === 'POST' && path === '/logout') {
       run('DELETE FROM sessions WHERE token_hash = ?', tokenHash);
       return {};
     }
     if (method === 'GET' && path === '/stores') {
-      return {
-        email: user.email,
-        stores: all(`
-          SELECT s.id, s.name, s.owner_id = ? AS owner
-          FROM stores s JOIN members m ON m.store_id = s.id
-          WHERE m.user_id = ? ORDER BY s.id
-        `, user.id, user.id),
-      };
+      return { email: user.email, stores: userStores(user.id) };
     }
     if (method === 'POST' && path === '/stores') {
       const name = label(body.name, 'bodnavn');
@@ -298,7 +498,7 @@ export function createMatbod({ database = ':memory:' } = {}) {
       });
     }
 
-    const match = /^\/stores\/(\d+)\/(snapshot|invite|stock\/add|stock\/take|minimum|restock|lists|items|items\/\d+)$/.exec(path);
+    const match = /^\/stores\/(\d+)\/(snapshot|invite|leave|members|members\/remove|stock\/add|stock\/take|minimum|restock|lists|items|items\/\d+)$/.exec(path);
     if (!match) throw new HttpError(404, 'Fant ikke siden.');
     const storeId = Number(match[1]);
     const action = match[2];
@@ -307,10 +507,38 @@ export function createMatbod({ database = ':memory:' } = {}) {
       storeId, user.id,
     );
     if (!store) throw new HttpError(404, 'Du har ikke tilgang til denne boden.');
-    if (method === 'GET' && action === 'snapshot') return snapshot(storeId);
+    if (method === 'GET' && action === 'members' && store.owner_id === user.id) {
+      return { members: all(`
+        SELECT u.id, u.email, u.id = ? AS owner FROM members m
+        JOIN users u ON u.id = m.user_id WHERE m.store_id = ?
+        ORDER BY owner DESC, u.id
+      `, user.id, storeId) };
+    }
+    if (action === 'members') throw new HttpError(403, 'Bodens eier kan se medlemslisten.');
+    if (method === 'GET' && action === 'snapshot') return { ...snapshot(storeId), owner: Number(store.owner_id === user.id) };
     if (method !== 'POST' || action === 'snapshot') throw new HttpError(405, 'Metoden støttes ikke.');
 
     switch (action) {
+      case 'leave': {
+        if (body.confirm !== true) throw new HttpError(400, 'Bekreft at du vil forlate boden.');
+        const successor = body.successor == null ? null : countId(body.successor);
+        return transaction(() => {
+          leaveStore(storeId, user.id, store.owner_id, successor);
+          return {};
+        });
+      }
+      case 'members/remove': {
+        if (store.owner_id !== user.id) throw new HttpError(403, 'Bodens eier kan fjerne medlemmer.');
+        const id = countId(body.userId);
+        if (id === user.id) throw new HttpError(400, 'Bruk «Forlat bod» for egen konto.');
+        return transaction(() => {
+          if (!run('DELETE FROM members WHERE store_id = ? AND user_id = ?', storeId, id).changes) {
+            throw new HttpError(404, 'Fant ikke medlemmet.');
+          }
+          run('UPDATE stores SET invite_hash = NULL, invite_expires_at = NULL WHERE id = ?', storeId);
+          return {};
+        });
+      }
       case 'invite': {
         if (store.owner_id !== user.id) {
           throw new HttpError(403, 'Bodens eier kan invitere medlemmer.');
@@ -426,6 +654,18 @@ export function createMatbod({ database = ':memory:' } = {}) {
       status = error.status ?? 500;
       payload = { error: status === 500 ? 'Det oppstod en feil på serveren.' : error.message };
       if (status === 500) console.error(error);
+    }
+    if (payload.html || payload.page) {
+      const type = payload.type ?? 'text/html';
+      const body = payload.page ??
+        `<!doctype html><html lang="nb"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Matbod</title><main><h1>Matbod</h1><p>${payload.html}</p></main></html>`;
+      response.writeHead(200, {
+        'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store',
+        'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff',
+        'Content-Security-Policy': "default-src 'none'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'",
+      });
+      response.end(body);
+      return;
     }
     response.writeHead(status, {
       'Content-Type': 'application/json; charset=utf-8',

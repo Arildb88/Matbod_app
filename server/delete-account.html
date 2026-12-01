@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="nb">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Slett konto i Matbod</title>
+<main>
+  <h1>Slett konto i Matbod</h1>
+  <p>Logg inn på Matbod-kontoen du vil slette. Kontoen, aktive innlogginger og tilknyttede innloggingsmetoder fjernes fra den aktive databasen.</p>
+  <p>Boder du eier alene slettes med varene og listene. Hvis andre har tilgang til en bod du eier, overtar et gjenværende medlem og felles innhold beholdes.</p>
+  <p id="status" role="status"></p>
+  <noscript>Aktiver JavaScript for å slette kontoen på denne siden.</noscript>
+  <section id="sign-in" hidden>
+    <h2>Logg inn</h2>
+    <form id="password-login">
+      <p><label>E-post <input id="email" type="email" autocomplete="username" required></label></p>
+      <p><label>Passord <input id="password" type="password" autocomplete="current-password" required></label></p>
+      <button>Logg inn</button>
+    </form>
+    <p id="providers"></p>
+    <button id="cancel" type="button" hidden>Avbryt nettleserinnlogging</button>
+  </section>
+  <section id="confirm" hidden>
+    <h2>Bekreft sletting</h2>
+    <p id="account"></p>
+    <form id="delete-account">
+      <p id="confirmation-password"><label>Nåværende passord <input id="deletion-password" type="password" autocomplete="current-password"></label></p>
+      <p><label><input type="checkbox" required> Jeg vil slette Matbod-kontoen permanent.</label></p>
+      <button>Slett konto permanent</button>
+      <button id="sign-out" type="button">Avbryt og logg ut</button>
+    </form>
+  </section>
+  <p><a id="privacy" hidden>Personvernregler</a></p>
+</main>
+<script src="delete-account.js" defer></script>
+</html>

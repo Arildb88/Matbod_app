@@ -3,6 +3,15 @@ services:
     build: ./server
     ports:
       - "8080:8080"
+    environment:
+      MATBOD_PUBLIC_URL: ${MATBOD_PUBLIC_URL:-}
+      MATBOD_PRIVACY_URL: ${MATBOD_PRIVACY_URL:-}
+      MATBOD_DELETION_URL: ${MATBOD_DELETION_URL:-}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      FACEBOOK_CLIENT_ID: ${FACEBOOK_CLIENT_ID:-}
+      FACEBOOK_CLIENT_SECRET: ${FACEBOOK_CLIENT_SECRET:-}
+      FACEBOOK_GRAPH_VERSION: ${FACEBOOK_GRAPH_VERSION:-}
     volumes:
       - matbod-data:/app/data
     restart: unless-stopped

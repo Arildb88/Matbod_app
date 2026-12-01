@@ -63,6 +63,8 @@ class MatbodApi {
         (bytes[0] == 100 && bytes[1] >= 64 && bytes[1] <= 127);
   }
 
+  bool get supportsSocialLogin => base.scheme == 'https';
+
   Future<Json> get(String path) => _request('GET', path);
   Future<Json> post(String path, [Json body = const {}]) =>
       _request('POST', path, body);

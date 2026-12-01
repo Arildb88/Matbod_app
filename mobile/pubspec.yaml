@@ -1,7 +1,7 @@
 name: matbod
 description: "Delt matbod og handlelister."
 publish_to: 'none'
-version: 0.1.0+1
+version: 0.2.0+2
 
 environment:
   sdk: ^3.14.0
@@ -12,6 +12,7 @@ dependencies:
   flutter_localizations:
     sdk: flutter
   flutter_secure_storage: ^10.0.0
+  url_launcher: ^6.3.2
   mobile_scanner: ^7.5.0
   material_ui: ^1.1.0
   cupertino_ui: ^1.1.0

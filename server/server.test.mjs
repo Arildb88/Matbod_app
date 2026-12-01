@@ -82,3 +82,153 @@ test('shared inventory, soonest expiry, retries, stock minimum and shared lists'
   await call('/logout', member, {});
   await call('/stores', member, undefined, 401);
 });
+
+async function startTestServer(t, options) {
+  const server = createMatbod(options).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  async function call(path, token, body, status = 200) {
+    const response = await fetch(base + path, {
+      method: body === undefined ? 'GET' : 'POST',
+      headers: {
+        ...(token ? { authorization: `Bearer ${token}` } : {}),
+        'content-type': 'application/json',
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const type = response.headers.get('content-type');
+    const result = type.includes('json') ? await response.json() : await response.text();
+    assert.equal(response.status, status, JSON.stringify(result));
+    return result;
+  }
+  return call;
+}
+
+test('password change revokes other sessions; members can be removed, leave, and inherit a shared store', async (t) => {
+  const call = await startTestServer(t);
+  const password = 'old-password';
+  const newPassword = 'new-password';
+  const register = async (email) => (await call('/register', null, { email, password })).token;
+  const owner = await register('owner@example.com');
+  const ownerOther = (await call('/login', null, { email: 'owner@example.com', password })).token;
+  const member = await register('member@example.com');
+  const solo = await call('/stores', owner, { name: 'Enslig bod' });
+  const store = await call('/stores', owner, { name: 'Felles bod' });
+  const path = `/stores/${store.id}`;
+  const invite = async () => (await call(path + '/invite', owner, {})).code;
+  const join = async () => call('/join', member, { code: await invite() });
+
+  await call('/profile/password', owner, { password: 'wrong-password', newPassword }, 401);
+  await call('/profile/password', owner, { password, newPassword });
+  await call('/profile', ownerOther, undefined, 401);
+  assert.equal((await call('/profile', owner)).hasPassword, true);
+  await call('/login', null, { email: 'owner@example.com', password }, 401);
+  await call('/login', null, { email: 'owner@example.com', password: newPassword });
+
+  await join();
+  const members = (await call(path + '/members', owner)).members;
+  assert.deepEqual(members.map((m) => m.email), ['owner@example.com', 'member@example.com']);
+  await call(path + '/members', member, undefined, 403);
+  await call(path + '/members/remove', member, { userId: members[0].id }, 403);
+  const unusedCode = await invite();
+  await call(path + '/members/remove', owner, { userId: members[1].id });
+  await call(path + '/snapshot', member, undefined, 404);
+  await call('/join', member, { code: unusedCode }, 404);
+  await join();
+  await call(path + '/leave', owner, { confirm: true }, 409);
+  await call(path + '/leave', member, { confirm: true });
+  await call(path + '/snapshot', member, undefined, 404);
+  await join();
+
+  const transfer = await call('/stores', owner, { name: 'Overføring' });
+  const transferPath = `/stores/${transfer.id}`;
+  await call('/join', member, { code: (await call(transferPath + '/invite', owner, {})).code });
+  await call(transferPath + '/leave', owner, { confirm: true, successor: members[1].id });
+  assert.equal((await call(transferPath + '/snapshot', member)).owner, 1);
+  await call(transferPath + '/snapshot', owner, undefined, 404);
+
+  for (const prefix of [path, `/stores/${solo.id}`]) {
+    const list = await call(prefix + '/lists', owner, { name: 'Helgeliste' });
+    await call(prefix + '/items', owner, { listId: list.id, name: 'Ris', quantity: 1 });
+    await call(prefix + '/stock/add', owner, {
+      barcode: '1234', operationKey: 'first', name: 'Fisk', minimum: 2, quantity: 1,
+    });
+    const id = (await call(prefix + '/snapshot', owner)).products[0].id;
+    await call(prefix + '/restock', owner, { id, quantity: 1, checked: true });
+  }
+
+  await call('/profile/delete', owner, { password: newPassword }, 400);
+  await call('/profile/delete', owner, { password: newPassword, confirm: true });
+  await call('/profile', owner, undefined, 401);
+  await call('/login', null, { email: 'owner@example.com', password: newPassword }, 401);
+  const result = await call(path + '/snapshot', member);
+  assert.equal(result.owner, 1);
+  assert.equal(result.products[0].name, 'Fisk');
+  assert.equal(result.items[0].name, 'Ris');
+  assert.equal((await call('/stores', member)).stores.some((entry) => entry.id === solo.id), false);
+  await call(path + '/leave', member, { confirm: true });
+  assert.equal((await call('/stores', member)).stores.length, 1);
+});
+
+test('Google and Facebook OAuth state, account linking, one-time completion and social account deletion', async (t) => {
+  const env = {
+    MATBOD_PUBLIC_URL: 'https://matbod.example.com',
+    GOOGLE_CLIENT_ID: 'google-client',
+    GOOGLE_CLIENT_SECRET: 'google-secret',
+    FACEBOOK_CLIENT_ID: 'facebook-client',
+    FACEBOOK_CLIENT_SECRET: 'facebook-secret',
+    FACEBOOK_GRAPH_VERSION: 'v25.0',
+  };
+  const call = await startTestServer(t, {
+    env,
+    exchangeOAuth: async (provider, config, redirect, code, verifier) => {
+      assert.equal(config.secret, `${provider}-secret`);
+      assert.equal(redirect, `https://matbod.example.com/oauth/${provider}/callback`);
+      assert.match(verifier, /^[A-Za-z0-9_-]{43}$/);
+      return { subject: provider + code, email: code === 'existing' ? 'local@example.com' : 'social@example.com' };
+    },
+  });
+  const options = await call('/auth/options');
+  assert.deepEqual(options.providers, ['google', 'facebook']);
+  assert.equal(options.deletionUrl, 'https://matbod.example.com/delete-account');
+  assert.match(await call('/delete-account'), /Slett konto i Matbod/);
+  assert.match(await call('/delete-account.js'), /profile\/delete/);
+  const password = 'local-password';
+  const local = (await call('/register', null, { email: 'local@example.com', password })).token;
+  await call('/oauth/start', null, { provider: 'other' }, 404);
+  async function begin(provider, code, linkToken = null) {
+    const { url, ticket } = await call(
+      linkToken ? '/profile/link' : '/oauth/start', linkToken, { provider, ...(linkToken ? { password } : {}) },
+    );
+    const browser = new URL(url);
+    assert.equal(browser.searchParams.has('client_secret'), false);
+    if (provider === 'google') assert.equal(browser.searchParams.get('code_challenge_method'), 'S256');
+    assert.deepEqual(await call('/oauth/finish', null, { ticket }), { pending: true });
+    const state = browser.searchParams.get('state');
+    const wrong = provider === 'google' ? 'facebook' : 'google';
+    assert.match(await call(`/oauth/${wrong}/callback?state=${state}&code=${code}`), /avbrutt/);
+    assert.match(await call(`/oauth/${provider}/callback?state=${state}&code=${code}`), /bekreftet/);
+    assert.match(await call(`/oauth/${provider}/callback?state=${state}&code=${code}`), /avbrutt/);
+    return ticket;
+  }
+  const collision = await begin('google', 'existing');
+  await call('/oauth/finish', null, { ticket: collision }, 409);
+  await call('/profile/link', local, { provider: 'google', password: 'wrong-password' }, 401);
+  const linked = await begin('google', 'existing', local);
+  assert.deepEqual(await call('/oauth/finish', null, { ticket: linked }), { linked: true });
+  assert.deepEqual((await call('/profile', local)).linked, ['google']);
+  const signIn = await begin('google', 'existing');
+  assert.equal((await call('/oauth/finish', null, { ticket: signIn })).email, 'local@example.com');
+  await call('/oauth/finish', null, { ticket: signIn }, 410);
+
+  const first = await begin('facebook', 'new');
+  const social = (await call('/oauth/finish', null, { ticket: first })).token;
+  assert.equal((await call('/profile', social)).hasPassword, false);
+  await call('/profile/delete', social, { confirm: true });
+  await call('/profile', social, undefined, 401);
+  const second = await begin('facebook', 'new');
+  const createdAgain = (await call('/oauth/finish', null, { ticket: second })).token;
+  assert.notEqual(social, createdAgain);
+  assert.deepEqual((await call('/stores', createdAgain)).stores, []);
+});
