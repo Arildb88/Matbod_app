@@ -1,0 +1,11 @@
+services:
+  matbod:
+    build: ./server
+    ports:
+      - "8080:8080"
+    volumes:
+      - matbod-data:/app/data
+    restart: unless-stopped
+
+volumes:
+  matbod-data:

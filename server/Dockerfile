@@ -1,0 +1,8 @@
+FROM node:24-alpine
+WORKDIR /app
+RUN mkdir -p /app/data && chown node:node /app/data
+COPY --chown=node:node server.mjs .
+USER node
+EXPOSE 8080
+ENV MATBOD_DATABASE=/app/data/matbod.sqlite
+CMD ["node", "server.mjs"]

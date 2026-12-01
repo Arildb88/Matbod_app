@@ -1,0 +1,1207 @@
+import 'dart:async';
+
+import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart';
+import 'package:cupertino_ui/cupertino_ui.dart'
+    show GlobalCupertinoLocalizations;
+import 'package:flutter_localizations/flutter_localizations.dart'
+    show GlobalWidgetsLocalizations;
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+
+import 'api.dart';
+import 'scanner.dart';
+
+void main() => runApp(const MatbodApp());
+
+const _pine = Color(0xFF245542);
+const _canvas = Color(0xFFF6F5EE);
+const _storage = FlutterSecureStorage();
+const _defaultServer = String.fromEnvironment('MATBOD_API_URL');
+
+class MatbodApp extends StatefulWidget {
+  const MatbodApp({super.key});
+
+  @override
+  State<MatbodApp> createState() => _MatbodAppState();
+}
+
+class _MatbodAppState extends State<MatbodApp> {
+  MatbodApi? _api;
+  String _address = _defaultServer;
+  bool _starting = true;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_restore());
+  }
+
+  Future<void> _restore() async {
+    try {
+      _address = await _storage.read(key: 'server') ?? _defaultServer;
+      final token = await _storage.read(key: 'session');
+      if (token != null) {
+        _api = MatbodApi(MatbodApi.parseAddress(_address), token: token);
+      }
+    } on Exception {
+      _api = null;
+    }
+    if (mounted) setState(() => _starting = false);
+  }
+
+  Future<void> _login(Uri base, String token) async {
+    await _storage.delete(key: 'session');
+    await _storage.write(key: 'server', value: base.toString());
+    await _storage.write(key: 'session', value: token);
+    if (!mounted) return;
+    setState(() {
+      _address = base.toString();
+      _api = MatbodApi(base, token: token);
+    });
+  }
+
+  Future<void> _logout({bool revoke = true}) async {
+    final api = _api;
+    // Delete locally before leaving the signed-in view.
+    await _storage.delete(key: 'session');
+    if (!mounted) return;
+    setState(() => _api = null);
+    if (revoke && api != null) {
+      try {
+        await api.post('/logout');
+      } on ApiError {
+        // The session is already removed from this device.
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = ColorScheme.fromSeed(seedColor: _pine)
+        .copyWith(surface: _canvas, primary: _pine);
+    return MaterialApp(
+      title: 'Matbod',
+      debugShowCheckedModeBanner: false,
+      locale: const Locale('nb'),
+      supportedLocales: const [Locale('nb'), Locale('en')],
+      localizationsDelegates: const [
+        GlobalMaterialLocalizations.delegate,
+        GlobalWidgetsLocalizations.delegate,
+        GlobalCupertinoLocalizations.delegate,
+      ],
+      theme: ThemeData(
+        colorScheme: colors,
+        scaffoldBackgroundColor: _canvas,
+        appBarTheme: const AppBarTheme(
+          backgroundColor: _canvas,
+          surfaceTintColor: Colors.transparent,
+        ),
+        cardTheme: CardThemeData(
+          elevation: 0,
+          margin: const EdgeInsets.symmetric(vertical: 5),
+          color: const Color(0xFFFFFFFF),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(18),
+          ),
+        ),
+        inputDecorationTheme: InputDecorationTheme(
+          border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
+        ),
+      ),
+      home: _starting
+          ? const Scaffold(body: Center(child: CircularProgressIndicator()))
+          : _api == null
+          ? SignInPage(address: _address, onLogin: _login)
+          : HomePage(api: _api!, onLogout: _logout),
+    );
+  }
+}
+
+class SignInPage extends StatefulWidget {
+  const SignInPage({super.key, required this.address, required this.onLogin});
+  final String address;
+  final Future<void> Function(Uri, String) onLogin;
+
+  @override
+  State<SignInPage> createState() => _SignInPageState();
+}
+
+class _SignInPageState extends State<SignInPage> {
+  final _email = TextEditingController();
+  final _password = TextEditingController();
+  late final TextEditingController _server;
+  bool _register = false;
+  bool _busy = false;
+  bool _showServer = false;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _server = TextEditingController(text: widget.address);
+    _showServer = widget.address.isEmpty;
+  }
+
+  @override
+  void dispose() {
+    _server.dispose();
+    _email.dispose();
+    _password.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    if (_busy) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final base = MatbodApi.parseAddress(_server.text);
+      final result = await MatbodApi(base).post(
+        _register ? '/register' : '/login',
+        {'email': _email.text.trim(), 'password': _password.text},
+      );
+      await widget.onLogin(base, result['token'] as String);
+    } catch (error) {
+      if (mounted) {
+        setState(
+          () => _error = error is ApiError
+              ? error.message
+              : 'Kunne ikke lagre innloggingen.',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    body: SafeArea(
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 500),
+          child: ListView(
+            shrinkWrap: true,
+            padding: const EdgeInsets.all(26),
+            children: [
+              const Align(
+                alignment: Alignment.centerLeft,
+                child: CircleAvatar(
+                  radius: 33,
+                  backgroundColor: _pine,
+                  foregroundColor: Colors.white,
+                  child: Icon(Icons.kitchen_outlined, size: 32),
+                ),
+              ),
+              const SizedBox(height: 22),
+              Text(
+                'Matbod',
+                style: Theme.of(context).textTheme.displayMedium?.copyWith(
+                  color: _pine,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: -2,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                _register
+                    ? 'Opprett en konto for å dele bod og handlelister.'
+                    : 'Logg inn for å åpne boden din.',
+              ),
+              const SizedBox(height: 24),
+              if (_showServer) ...[
+                TextField(
+                  controller: _server,
+                  enabled: !_busy,
+                  keyboardType: TextInputType.url,
+                  decoration: const InputDecoration(
+                    labelText: 'Serveradresse',
+                    hintText: 'http://192.168.1.50:8080',
+                  ),
+                ),
+                const SizedBox(height: 12),
+              ],
+              AutofillGroup(
+                child: Column(
+                  children: [
+                    TextField(
+                      controller: _email,
+                      enabled: !_busy,
+                      keyboardType: TextInputType.emailAddress,
+                      autofillHints: const [AutofillHints.email],
+                      decoration: const InputDecoration(labelText: 'E-post'),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: _password,
+                      enabled: !_busy,
+                      obscureText: true,
+                      autofillHints: [
+                        _register
+                            ? AutofillHints.newPassword
+                            : AutofillHints.password,
+                      ],
+                      onSubmitted: (_) => _submit(),
+                      decoration: const InputDecoration(labelText: 'Passord'),
+                    ),
+                  ],
+                ),
+              ),
+              if (_error != null) ...[
+                const SizedBox(height: 12),
+                Text(
+                  _error!,
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+              ],
+              const SizedBox(height: 18),
+              FilledButton(
+                onPressed: _busy ? null : _submit,
+                child: _busy
+                    ? const SizedBox.square(
+                        dimension: 20,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : Text(_register ? 'Opprett konto' : 'Logg inn'),
+              ),
+              TextButton(
+                onPressed: _busy
+                    ? null
+                    : () => setState(() {
+                        _register = !_register;
+                        _error = null;
+                      }),
+                child: Text(
+                  _register ? 'Har allerede konto' : 'Opprett en konto',
+                ),
+              ),
+              if (!_showServer)
+                TextButton(
+                  onPressed: _busy
+                      ? null
+                      : () => setState(() => _showServer = true),
+                  child: const Text('Endre serveradresse'),
+                ),
+            ],
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+class HomePage extends StatefulWidget {
+  const HomePage({super.key, required this.api, required this.onLogout});
+  final MatbodApi api;
+  final Future<void> Function({bool revoke}) onLogout;
+
+  @override
+  State<HomePage> createState() => _HomePageState();
+}
+
+class _HomePageState extends State<HomePage> {
+  List<Json> _stores = [];
+  Json? _store;
+  Pantry _pantry = const Pantry.empty();
+  Timer? _poll;
+  bool _loading = true;
+  bool _writing = false;
+  String? _error;
+  String _email = '';
+  int _tab = 0;
+  int? _listId;
+  int _refreshVersion = 0;
+  bool _polling = false;
+
+  String get _storePath => '/stores/${_store!['id']}';
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_loadStores());
+    _poll = Timer.periodic(const Duration(seconds: 4), (_) {
+      if (_store != null && !_loading && !_writing && !_polling) {
+        _polling = true;
+        unawaited(_refresh().whenComplete(() => _polling = false));
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _poll?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _loadStores([int? preferred]) async {
+    try {
+      final result = await widget.api.get('/stores');
+      if (!mounted) return;
+      final stores = rows(result, 'stores');
+      final selected = preferred ?? _store?['id'];
+      final store =
+          stores.where((s) => s['id'] == selected).firstOrNull ??
+          stores.firstOrNull;
+      setState(() {
+        _email = result['email'] as String;
+        _stores = stores;
+        _store = store;
+        _pantry = const Pantry.empty();
+        _listId = null;
+        _loading = store != null;
+        _error = null;
+      });
+      if (store != null) await _refresh();
+    } catch (error) {
+      if (!mounted) return;
+      if (error is ApiError && error.status == 401) {
+        await widget.onLogout(revoke: false);
+        return;
+      }
+      setState(() {
+        _loading = false;
+        _error = _message(error);
+      });
+    }
+  }
+
+  Future<void> _refresh() async {
+    if (_store == null) return;
+    final version = ++_refreshVersion;
+    try {
+      final pantry = Pantry.fromJson(
+        await widget.api.get('$_storePath/snapshot'),
+      );
+      if (!mounted || version != _refreshVersion) return;
+      setState(() {
+        _pantry = pantry;
+        _listId ??= pantry.lists.firstOrNull?['id'] as int?;
+        _error = null;
+        _loading = false;
+      });
+    } catch (error) {
+      if (!mounted || version != _refreshVersion) return;
+      if (error is ApiError && error.status == 401) {
+        Navigator.of(context).popUntil((route) => route.isFirst);
+        await widget.onLogout(revoke: false);
+        return;
+      }
+      setState(() {
+        _error = _message(error);
+        _loading = false;
+      });
+    }
+  }
+
+  String _message(Object error) =>
+      error is ApiError ? error.message : 'Kunne ikke fullføre handlingen.';
+
+  void _notify(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  Future<void> _write(Future<void> Function() action) async {
+    if (_writing) return;
+    setState(() => _writing = true);
+    try {
+      await action();
+    } catch (error) {
+      _notify(_message(error));
+    } finally {
+      if (mounted) setState(() => _writing = false);
+    }
+  }
+
+  Future<void> _createOrJoin({required bool join}) async {
+    final val = await _ask(
+      join ? 'Bli med i en bod' : 'Opprett bod',
+      join ? 'Invitasjonskode' : 'Navn på boden',
+    );
+    if (val == null || !mounted) return;
+    await _write(() async {
+      final result = await widget.api.post(join ? '/join' : '/stores', {
+        join ? 'code' : 'name': val,
+      });
+      await _loadStores(result['id'] as int);
+    });
+  }
+
+  Future<void> _invite() => _write(() async {
+    final result = await widget.api.post('$_storePath/invite');
+    if (!mounted) return;
+    final code = result['code'] as String;
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Inviter til boden'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Den andre brukeren velger «Bli med i en bod». Koden kan brukes én gang og gjelder i 24 timer.',
+            ),
+            const SizedBox(height: 14),
+            SelectableText(
+              code,
+              style: const TextStyle(
+                fontWeight: FontWeight.bold,
+                letterSpacing: 1,
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Lukk'),
+          ),
+          FilledButton.icon(
+            onPressed: () async {
+              await Clipboard.setData(ClipboardData(text: code));
+              if (!dialogContext.mounted) return;
+              Navigator.pop(dialogContext);
+              _notify('Invitasjonskoden er kopiert.');
+            },
+            icon: const Icon(Icons.content_copy),
+            label: const Text('Kopier'),
+          ),
+        ],
+      ),
+    );
+  });
+
+  Future<void> _scan(bool taking) async {
+    final source = await showModalBottomSheet<ScanSource>(
+      context: context,
+      showDragHandle: true,
+      builder: (context) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(
+                leading: const Icon(Icons.camera_alt_outlined),
+                title: const Text('Telefonkamera'),
+                onTap: () => Navigator.pop(context, ScanSource.camera),
+              ),
+              ListTile(
+                leading: const Icon(Icons.barcode_reader),
+                title: const Text('Ekstern strekkodeskanner'),
+                subtitle: const Text('Bluetooth eller USB i tastaturmodus'),
+                onTap: () => Navigator.pop(context, ScanSource.external),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (!mounted || source == null) return;
+    final path = _storePath;
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => ScannerPage(
+          taking: taking,
+          source: source,
+          onScan: (context, barcode) =>
+              _registerScan(context, path, barcode, taking),
+        ),
+      ),
+    );
+  }
+
+  Future<String?> _registerScan(
+    BuildContext context,
+    String path,
+    String barcode,
+    bool taking,
+  ) async {
+    final request = <String, dynamic>{
+      'barcode': barcode,
+      'operationKey': newOperationKey(),
+    };
+    if (!taking) {
+      final existing = _pantry.products
+          .where((p) => p['barcode'] == barcode)
+          .firstOrNull;
+      final details = await showDialog<Json>(
+        context: context,
+        builder: (_) => _AddBatchDialog(barcode: barcode, product: existing),
+      );
+      if (details == null) return null;
+      request.addAll(details);
+    }
+    final route = '$path/stock/${taking ? 'take' : 'add'}';
+    Json result;
+    try {
+      result = await widget.api.post(route, request);
+    } on ApiError catch (error) {
+      if (error.status != null) rethrow;
+      // Reuse the operation key if the first request reached the server.
+      result = await widget.api.post(route, request);
+    }
+    unawaited(_refresh());
+    final name = result['name'];
+    final date = result['expiresOn'] as String?;
+    final dateLabel = date == null ? '' : ', ${displayDate(date)}';
+    return taking
+        ? 'Tok ut 1 × $name$dateLabel.'
+        : 'La inn ${result['quantity']} × $name$dateLabel.';
+  }
+
+  Future<String?> _ask(
+    String title,
+    String label, {
+    String initial = '',
+    bool number = false,
+  }) => showDialog<String>(
+    context: context,
+    builder: (_) => _TextDialog(
+      title: title,
+      label: label,
+      initial: initial,
+      number: number,
+    ),
+  );
+
+  Future<void> _minimum(Json product) async {
+    final value = await _ask(
+      product['name'] as String,
+      'Minimum på lager',
+      initial: '${product['minimum']}',
+      number: true,
+    );
+    if (value == null || !mounted) return;
+    await _write(() async {
+      await widget.api.post('$_storePath/minimum', {
+        'id': product['id'],
+        'minimum': int.tryParse(value),
+      });
+      await _refresh();
+    });
+  }
+
+  Future<void> _newList() async {
+    final name = await _ask('Opprett delt liste', 'Listenavn');
+    if (!mounted || name == null) return;
+    await _write(() async {
+      final result = await widget.api.post('$_storePath/lists', {'name': name});
+      await _refresh();
+      if (mounted && _pantry.lists.any((list) => list['id'] == result['id'])) {
+        setState(() => _listId = result['id'] as int);
+      }
+    });
+  }
+
+  Future<void> _addItem() async {
+    final listId = _listId;
+    final item = await showDialog<Json>(
+      context: context,
+      builder: (_) => const _AddItemDialog(),
+    );
+    if (!mounted || item == null || listId == null) return;
+    await _write(() async {
+      await widget.api.post('$_storePath/items', {...item, 'listId': listId});
+      await _refresh();
+    });
+  }
+
+  Future<void> _updateItem(int id, Json change) => _write(() async {
+    await widget.api.post('$_storePath/items/$id', change);
+    await _refresh();
+  });
+
+  Widget _errorNotice() => Card(
+    color: Theme.of(context).colorScheme.errorContainer,
+    child: ListTile(
+      title: Text(_error!),
+      trailing: IconButton(
+        onPressed: _store == null ? () => _loadStores() : _refresh,
+        icon: const Icon(Icons.refresh),
+        tooltip: 'Prøv igjen',
+      ),
+    ),
+  );
+
+  Widget _inventory() {
+    final stocks = _pantry.products.where((p) => p['quantity'] != 0).length;
+    return _content([
+      Card(
+        color: _pine,
+        child: Padding(
+          padding: const EdgeInsets.all(22),
+          child: DefaultTextStyle(
+            style: const TextStyle(color: Colors.white),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Icon(
+                  Icons.inventory_2_outlined,
+                  color: Color(0xFFCBE5CB),
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  _store!['name'] as String,
+                  style: const TextStyle(
+                    fontSize: 30,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  stocks == 1
+                      ? '1 varetype på lager'
+                      : '$stocks varetyper på lager',
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+      const SizedBox(height: 12),
+      Row(
+        children: [
+          Expanded(
+            child: FilledButton.icon(
+              onPressed: () => _scan(false),
+              icon: const Icon(Icons.add),
+              label: const Text('Legg inn'),
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: OutlinedButton.icon(
+              onPressed: () => _scan(true),
+              icon: const Icon(Icons.remove),
+              label: const Text('Ta ut'),
+            ),
+          ),
+        ],
+      ),
+      const SizedBox(height: 18),
+      Text('Varer', style: Theme.of(context).textTheme.titleLarge),
+      if (_pantry.products.isEmpty)
+        const Card(
+          child: ListTile(
+            title: Text('Boden er tom'),
+            subtitle: Text('Velg «Legg inn» for å skanne den første varen.'),
+          ),
+        ),
+      for (final product in _pantry.products) _productCard(product),
+    ]);
+  }
+
+  Widget _productCard(Json product) {
+    final batches = _pantry.batches
+        .where((batch) => batch['productId'] == product['id'])
+        .toList();
+    final quantity = product['quantity'] as int;
+    final minimum = product['minimum'] as int;
+    final low = quantity < minimum;
+    final firstDate = batches.firstOrNull?['expiresOn'] as String?;
+    return Card(
+      clipBehavior: Clip.antiAlias,
+      child: ExpansionTile(
+        key: PageStorageKey('product-${product['id']}'),
+        shape: const Border(),
+        leading: Icon(
+          low ? Icons.shopping_cart_outlined : Icons.inventory_2_outlined,
+          color: _pine,
+        ),
+        title: Text(product['name'] as String),
+        subtitle: Text(
+          '${low ? '$quantity stk · under minimum ($minimum)' : '$quantity stk'}'
+          '${firstDate == null ? '' : ' · ${displayDate(firstDate)}'}',
+        ),
+        children: [
+          for (final batch in batches)
+            ListTile(
+              dense: true,
+              leading: const Icon(Icons.event_outlined),
+              title: Text(displayDate(batch['expiresOn'] as String?)),
+              trailing: Text('${batch['quantity']} stk'),
+            ),
+          ListTile(
+            leading: const Icon(Icons.tune),
+            title: const Text('Minimum på lager'),
+            subtitle: Text('$minimum stk'),
+            enabled: !_writing,
+            onTap: () => _minimum(product),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _shopping() {
+    final active = _pantry.lists
+        .where((list) => list['id'] == _listId)
+        .firstOrNull;
+    final automatic = active?['automatic'] == 1;
+    final items = _pantry.items
+        .where((item) => item['listId'] == _listId)
+        .toList();
+    return _content([
+      Row(
+        children: [
+          Expanded(
+            child: Text(
+              'Lister',
+              style: Theme.of(context).textTheme.headlineMedium,
+            ),
+          ),
+          OutlinedButton.icon(
+            onPressed: _writing ? null : _newList,
+            icon: const Icon(Icons.add),
+            label: const Text('Ny liste'),
+          ),
+        ],
+      ),
+      const SizedBox(height: 10),
+      Wrap(
+        spacing: 8,
+        runSpacing: 4,
+        children: [
+          for (final list in _pantry.lists)
+            ChoiceChip(
+              label: Text(list['name'] as String),
+              selected: list['id'] == _listId,
+              onSelected: (_) => setState(() => _listId = list['id'] as int),
+            ),
+        ],
+      ),
+      const SizedBox(height: 12),
+      if (automatic && _pantry.lowStock.isNotEmpty) ...[
+        Text('Under minimum', style: Theme.of(context).textTheme.titleMedium),
+        for (final item in _pantry.lowStock)
+          Card(
+            color: const Color(0xFFE6F1E6),
+            child: CheckboxListTile(
+              controlAffinity: ListTileControlAffinity.leading,
+              title: Text(
+                item['name'] as String,
+                style: TextStyle(
+                  decoration: item['checked'] == 1
+                      ? TextDecoration.lineThrough
+                      : null,
+                ),
+              ),
+              subtitle: Text('${item['quantity']} stk til påfyll'),
+              value: item['checked'] == 1,
+              onChanged: _writing
+                  ? null
+                  : (checked) => _write(() async {
+                      try {
+                        await widget.api.post('$_storePath/restock', {
+                          'id': item['productId'],
+                          'quantity': item['quantity'],
+                          'checked': checked,
+                        });
+                      } finally {
+                        await _refresh();
+                      }
+                    }),
+            ),
+          ),
+        const SizedBox(height: 12),
+      ],
+      if (active != null)
+        Align(
+          alignment: Alignment.centerLeft,
+          child: FilledButton.tonalIcon(
+            onPressed: _writing ? null : _addItem,
+            icon: const Icon(Icons.add),
+            label: const Text('Legg til på listen'),
+          ),
+        ),
+      if (items.isEmpty && (!automatic || _pantry.lowStock.isEmpty))
+        const Card(child: ListTile(title: Text('Listen er tom'))),
+      for (final item in items)
+        Card(
+          child: Row(
+            children: [
+              Expanded(
+                child: CheckboxListTile(
+                  controlAffinity: ListTileControlAffinity.leading,
+                  title: Text(
+                    item['name'] as String,
+                    style: TextStyle(
+                      decoration: item['checked'] == 1
+                          ? TextDecoration.lineThrough
+                          : null,
+                    ),
+                  ),
+                  subtitle: Text('${item['quantity']} stk'),
+                  value: item['checked'] == 1,
+                  onChanged: _writing
+                      ? null
+                      : (checked) => _updateItem(item['id'] as int, {
+                          'checked': checked,
+                        }),
+                ),
+              ),
+              IconButton(
+                icon: const Icon(Icons.close),
+                tooltip: 'Fjern ${item['name']}',
+                onPressed: _writing
+                    ? null
+                    : () => _updateItem(item['id'] as int, {'remove': true}),
+              ),
+              const SizedBox(width: 6),
+            ],
+          ),
+        ),
+    ]);
+  }
+
+  Widget _content(List<Widget> children) => RefreshIndicator(
+    onRefresh: _store == null ? _loadStores : _refresh,
+    child: ListView(
+      physics: const AlwaysScrollableScrollPhysics(),
+      padding: const EdgeInsets.fromLTRB(18, 8, 18, 24),
+      children: [if (_error != null) _errorNotice(), ...children],
+    ),
+  );
+
+  Widget _account() => _content([
+    Text('Husstand', style: Theme.of(context).textTheme.headlineMedium),
+    const SizedBox(height: 10),
+    if (_email.isNotEmpty)
+      ListTile(leading: const Icon(Icons.person_outline), title: Text(_email)),
+    for (final store in _stores)
+      Card(
+        child: ListTile(
+          leading: Icon(
+            store['id'] == _store?['id']
+                ? Icons.check_circle
+                : Icons.kitchen_outlined,
+            color: _pine,
+          ),
+          title: Text(store['name'] as String),
+          subtitle: Text(store['owner'] == 1 ? 'Eier' : 'Medlem'),
+          onTap: _writing ? null : () => _loadStores(store['id'] as int),
+          trailing: store['id'] == _store?['id'] && store['owner'] == 1
+              ? IconButton(
+                  icon: const Icon(Icons.person_add_alt_1),
+                  tooltip: 'Inviter til boden',
+                  onPressed: _writing ? null : _invite,
+                )
+              : null,
+        ),
+      ),
+    const SizedBox(height: 12),
+    FilledButton.tonalIcon(
+      onPressed: _writing ? null : () => _createOrJoin(join: false),
+      icon: const Icon(Icons.add),
+      label: const Text('Opprett bod'),
+    ),
+    OutlinedButton.icon(
+      onPressed: _writing ? null : () => _createOrJoin(join: true),
+      icon: const Icon(Icons.group_add_outlined),
+      label: const Text('Bli med i en bod'),
+    ),
+    TextButton(
+      onPressed: _writing ? null : () => _write(() => widget.onLogout()),
+      child: const Text('Logg ut'),
+    ),
+  ]);
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(
+      title: const Text(
+        'Matbod',
+        style: TextStyle(color: _pine, fontWeight: FontWeight.w800),
+      ),
+      actions: [
+        if (_store != null)
+          IconButton(
+            onPressed: _refresh,
+            icon: const Icon(Icons.refresh),
+            tooltip: 'Oppdater',
+          ),
+      ],
+    ),
+    body: SafeArea(
+      child: _loading
+          ? const Center(child: CircularProgressIndicator())
+          : _store == null
+          ? _account()
+          : switch (_tab) {
+              0 => _inventory(),
+              1 => _shopping(),
+              _ => _account(),
+            },
+    ),
+    bottomNavigationBar: _store == null
+        ? null
+        : NavigationBar(
+            selectedIndex: _tab,
+            onDestinationSelected: (tab) => setState(() => _tab = tab),
+            destinations: const [
+              NavigationDestination(
+                icon: Icon(Icons.kitchen_outlined),
+                label: 'Bod',
+              ),
+              NavigationDestination(
+                icon: Icon(Icons.shopping_basket_outlined),
+                label: 'Lister',
+              ),
+              NavigationDestination(
+                icon: Icon(Icons.group_outlined),
+                label: 'Husstand',
+              ),
+            ],
+          ),
+  );
+}
+
+class _TextDialog extends StatefulWidget {
+  const _TextDialog({
+    required this.title,
+    required this.label,
+    required this.initial,
+    required this.number,
+  });
+  final String title;
+  final String label;
+  final String initial;
+  final bool number;
+
+  @override
+  State<_TextDialog> createState() => _TextDialogState();
+}
+
+class _TextDialogState extends State<_TextDialog> {
+  late final _input = TextEditingController(text: widget.initial);
+  String? _error;
+
+  @override
+  void dispose() {
+    _input.dispose();
+    super.dispose();
+  }
+
+  void _save() {
+    final value = _input.text.trim();
+    final number = int.tryParse(value);
+    if (value.isEmpty ||
+        (widget.number && (number == null || number < 0 || number > 9999))) {
+      setState(
+        () => _error = widget.number ? 'Oppgi 0–9999.' : 'Fyll inn feltet.',
+      );
+      return;
+    }
+    Navigator.pop(context, value);
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: Text(widget.title),
+    content: TextField(
+      autofocus: true,
+      controller: _input,
+      keyboardType: widget.number ? TextInputType.number : TextInputType.text,
+      inputFormatters: widget.number
+          ? [FilteringTextInputFormatter.digitsOnly]
+          : null,
+      textInputAction: TextInputAction.done,
+      onSubmitted: (_) => _save(),
+      decoration: InputDecoration(labelText: widget.label, errorText: _error),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('Avbryt'),
+      ),
+      FilledButton(onPressed: _save, child: const Text('Lagre')),
+    ],
+  );
+}
+
+class _AddBatchDialog extends StatefulWidget {
+  const _AddBatchDialog({required this.barcode, required this.product});
+  final String barcode;
+  final Json? product;
+
+  @override
+  State<_AddBatchDialog> createState() => _AddBatchDialogState();
+}
+
+class _AddBatchDialogState extends State<_AddBatchDialog> {
+  final _form = GlobalKey<FormState>();
+  final _name = TextEditingController();
+  final _quantity = TextEditingController(text: '1');
+  final _minimum = TextEditingController(text: '0');
+  DateTime? _date;
+
+  @override
+  void dispose() {
+    _name.dispose();
+    _quantity.dispose();
+    _minimum.dispose();
+    super.dispose();
+  }
+
+  Future<void> _pickDate() async {
+    final result = await showDatePicker(
+      context: context,
+      initialDate: _date ?? DateTime.now(),
+      firstDate: DateTime(2000),
+      lastDate: DateTime(2100),
+    );
+    if (mounted && result != null) setState(() => _date = result);
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: Text(widget.product?['name'] as String? ?? 'Registrer ny vare'),
+    content: SingleChildScrollView(
+      child: Form(
+        key: _form,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text('Strekkode ${widget.barcode}'),
+            const SizedBox(height: 12),
+            if (widget.product == null) ...[
+              _nameField(_name),
+              const SizedBox(height: 12),
+            ],
+            _numberField(_quantity, 'Antall', minimum: 1),
+            const SizedBox(height: 12),
+            if (widget.product == null) ...[
+              _numberField(_minimum, 'Minimum på lager', minimum: 0),
+              const SizedBox(height: 12),
+            ],
+            OutlinedButton.icon(
+              onPressed: _pickDate,
+              icon: const Icon(Icons.event_outlined),
+              label: Text(
+                _date == null
+                    ? 'Velg utløpsdato'
+                    : displayDate(_date!.toIso8601String().split('T').first),
+              ),
+            ),
+            if (_date != null)
+              TextButton(
+                onPressed: () => setState(() => _date = null),
+                child: const Text('Fjern dato'),
+              )
+            else
+              const Text('Dato er valgfri.'),
+          ],
+        ),
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('Avbryt'),
+      ),
+      FilledButton(
+        onPressed: () {
+          if (!_form.currentState!.validate()) return;
+          Navigator.pop(context, <String, dynamic>{
+            'quantity': int.parse(_quantity.text),
+            'expiresOn': _date?.toIso8601String().split('T').first,
+            if (widget.product == null) ...{
+              'name': _name.text.trim(),
+              'minimum': int.parse(_minimum.text),
+            },
+          });
+        },
+        child: const Text('Legg inn'),
+      ),
+    ],
+  );
+}
+
+class _AddItemDialog extends StatefulWidget {
+  const _AddItemDialog();
+
+  @override
+  State<_AddItemDialog> createState() => _AddItemDialogState();
+}
+
+class _AddItemDialogState extends State<_AddItemDialog> {
+  final _form = GlobalKey<FormState>();
+  final _name = TextEditingController();
+  final _quantity = TextEditingController(text: '1');
+
+  @override
+  void dispose() {
+    _name.dispose();
+    _quantity.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text('Legg til på listen'),
+    content: Form(
+      key: _form,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _nameField(_name, autofocus: true),
+          const SizedBox(height: 12),
+          _numberField(_quantity, 'Antall', minimum: 1),
+        ],
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('Avbryt'),
+      ),
+      FilledButton(
+        onPressed: () {
+          if (_form.currentState!.validate()) {
+            Navigator.pop(context, <String, dynamic>{
+              'name': _name.text.trim(),
+              'quantity': int.parse(_quantity.text),
+            });
+          }
+        },
+        child: const Text('Legg til'),
+      ),
+    ],
+  );
+}
+
+Widget _nameField(TextEditingController controller, {bool autofocus = false}) =>
+    TextFormField(
+      controller: controller,
+      autofocus: autofocus,
+      decoration: const InputDecoration(labelText: 'Varenavn'),
+      validator: (value) {
+        final name = value?.trim() ?? '';
+        return name.isEmpty || name.length > 100
+            ? 'Oppgi et navn på 1–100 tegn.'
+            : null;
+      },
+    );
+
+Widget _numberField(
+  TextEditingController controller,
+  String label, {
+  required int minimum,
+}) => TextFormField(
+  controller: controller,
+  keyboardType: TextInputType.number,
+  inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+  decoration: InputDecoration(labelText: label),
+  validator: (value) {
+    final number = int.tryParse(value ?? '');
+    return number == null || number < minimum || number > 9999
+        ? 'Oppgi $minimum–9999.'
+        : null;
+  },
+);

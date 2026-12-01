@@ -1,0 +1,446 @@
+import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
+import { mkdirSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { dirname, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
+
+const derive = promisify(scrypt);
+const token = () => randomBytes(32).toString('base64url');
+const digest = (value) => createHash('sha256').update(value).digest('hex');
+
+class HttpError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+function label(value, field, limit = 100) {
+  if (typeof value !== 'string' || !value.trim() || value.trim().length > limit) {
+    throw new HttpError(400, `Sjekk feltet «${field}» (maks ${limit} tegn).`);
+  }
+  return value.trim();
+}
+
+function count(value, min) {
+  if (!Number.isInteger(value) || value < min || value > 9999) {
+    throw new HttpError(400, `Oppgi et helt antall fra ${min} til 9999.`);
+  }
+  return value;
+}
+
+function barcode(value) {
+  const code = label(value, 'strekkode', 64);
+  if (!/^[0-9A-Za-z._-]+$/.test(code)) {
+    throw new HttpError(400, 'Strekkoden inneholder tegn som ikke støttes.');
+  }
+  // UPC-A and EAN-13 with leading zero represent the same GTIN.
+  return /^\d{12}$/.test(code) ? `0${code}` : code;
+}
+
+function countId(value) {
+  if (!Number.isSafeInteger(value) || value < 1) throw new HttpError(400, 'Ugyldig ID.');
+  return value;
+}
+
+function expiry(value) {
+  if (value == null) return null;
+  if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    const parsed = new Date(value);
+    if (!Number.isNaN(parsed.valueOf()) && parsed.toISOString().slice(0, 10) === value) {
+      return value;
+    }
+  }
+  throw new HttpError(400, 'Velg en gyldig utløpsdato.');
+}
+
+async function readJson(request) {
+  let size = 0;
+  const chunks = [];
+  for await (const chunk of request) {
+    size += chunk.length;
+    if (size > 16384) throw new HttpError(413, 'Forespørselen er for stor.');
+    chunks.push(chunk);
+  }
+  try {
+    const data = JSON.parse(Buffer.concat(chunks).toString() || '{}');
+    if (data && typeof data === 'object' && !Array.isArray(data)) return data;
+  } catch {
+    // The status and message are shared with JSON values of the wrong shape.
+  }
+  throw new HttpError(400, 'Kunne ikke lese forespørselen.');
+}
+
+export function createMatbod({ database = ':memory:' } = {}) {
+  if (database !== ':memory:') mkdirSync(dirname(database), { recursive: true });
+  const db = new DatabaseSync(database);
+  db.exec(`
+    PRAGMA foreign_keys = ON;
+    PRAGMA journal_mode = WAL;
+    PRAGMA busy_timeout = 5000;
+    CREATE TABLE IF NOT EXISTS users (
+      id INTEGER PRIMARY KEY, email TEXT UNIQUE NOT NULL,
+      salt TEXT NOT NULL, password_hash TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS sessions (
+      token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id),
+      expires_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS stores (
+      id INTEGER PRIMARY KEY, name TEXT NOT NULL, owner_id INTEGER NOT NULL REFERENCES users(id),
+      invite_hash TEXT UNIQUE, invite_expires_at INTEGER
+    );
+    CREATE TABLE IF NOT EXISTS members (
+      store_id INTEGER NOT NULL REFERENCES stores(id),
+      user_id INTEGER NOT NULL REFERENCES users(id), PRIMARY KEY (store_id, user_id)
+    );
+    CREATE TABLE IF NOT EXISTS products (
+      id INTEGER PRIMARY KEY, store_id INTEGER NOT NULL REFERENCES stores(id),
+      barcode TEXT NOT NULL, name TEXT NOT NULL, minimum INTEGER NOT NULL DEFAULT 0,
+      UNIQUE (store_id, barcode)
+    );
+    CREATE TABLE IF NOT EXISTS batches (
+      id INTEGER PRIMARY KEY, product_id INTEGER NOT NULL REFERENCES products(id),
+      expires_on TEXT, quantity INTEGER NOT NULL CHECK(quantity > 0)
+    );
+    CREATE INDEX IF NOT EXISTS batches_by_expiry ON batches(product_id, expires_on, id);
+    CREATE TABLE IF NOT EXISTS lists (
+      id INTEGER PRIMARY KEY, store_id INTEGER NOT NULL REFERENCES stores(id),
+      name TEXT NOT NULL, automatic INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS automatic_list ON lists(store_id) WHERE automatic = 1;
+    CREATE TABLE IF NOT EXISTS list_items (
+      id INTEGER PRIMARY KEY, list_id INTEGER NOT NULL REFERENCES lists(id),
+      name TEXT NOT NULL, quantity INTEGER NOT NULL, checked INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS restock_checks (
+      product_id INTEGER PRIMARY KEY REFERENCES products(id)
+    );
+    CREATE TABLE IF NOT EXISTS stock_operations (
+      store_id INTEGER NOT NULL REFERENCES stores(id), operation_key TEXT NOT NULL,
+      kind TEXT NOT NULL, barcode TEXT NOT NULL, result TEXT NOT NULL,
+      PRIMARY KEY (store_id, operation_key)
+    );
+  `);
+  const get = (sql, ...args) => db.prepare(sql).get(...args);
+  const all = (sql, ...args) => db.prepare(sql).all(...args);
+  const run = (sql, ...args) => db.prepare(sql).run(...args);
+
+  function transaction(work) {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = work();
+      db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  function moveStock(storeId, body, kind, work) {
+    const code = barcode(body.barcode);
+    const key = label(body.operationKey, 'operasjons-ID', 100);
+    return transaction(() => {
+      const completed = get(
+        'SELECT * FROM stock_operations WHERE store_id = ? AND operation_key = ?', storeId, key,
+      );
+      if (completed) {
+        if (completed.kind !== kind || completed.barcode !== code) {
+          throw new HttpError(409, 'Operasjons-ID-en er allerede i bruk.');
+        }
+        return JSON.parse(completed.result);
+      }
+      const result = work(code);
+      run(
+        'INSERT INTO stock_operations VALUES (?, ?, ?, ?, ?)',
+        storeId, key, kind, code, JSON.stringify(result),
+      );
+      return result;
+    });
+  }
+
+  function snapshot(storeId) {
+    const products = all(`
+      SELECT p.id, p.barcode, p.name, p.minimum, COALESCE(SUM(b.quantity), 0) AS quantity,
+        c.product_id IS NOT NULL AS restockChecked
+      FROM products p LEFT JOIN batches b ON b.product_id = p.id
+      LEFT JOIN restock_checks c ON c.product_id = p.id
+      WHERE p.store_id = ? GROUP BY p.id ORDER BY p.name COLLATE NOCASE, p.id
+    `, storeId);
+    const batches = all(`
+      SELECT b.id, b.product_id AS productId, b.expires_on AS expiresOn, b.quantity
+      FROM batches b JOIN products p ON p.id = b.product_id
+      WHERE p.store_id = ? ORDER BY b.expires_on IS NULL, b.expires_on, b.id
+    `, storeId);
+    const items = all(`
+      SELECT i.id, i.list_id AS listId, i.name, i.quantity, i.checked
+      FROM list_items i JOIN lists l ON l.id = i.list_id
+      WHERE l.store_id = ? ORDER BY i.checked, i.id
+    `, storeId);
+    const lists = all(
+      'SELECT id, name, automatic FROM lists WHERE store_id = ? ORDER BY automatic DESC, id',
+      storeId,
+    );
+    return {
+      products,
+      batches,
+      lists,
+      items,
+      lowStock: products.filter((p) => p.quantity < p.minimum).map((p) => ({
+        productId: p.id, name: p.name, quantity: p.minimum - p.quantity, checked: p.restockChecked,
+      })),
+    };
+  }
+
+  // Bound concurrent password derivations and slow repeated guesses on this instance.
+  const authAttempts = new Map();
+  let activeAuth = 0;
+  async function authenticate(action, request, body) {
+    const now = Date.now();
+    for (const [ip, entry] of authAttempts) {
+      if (entry.until <= now) authAttempts.delete(ip);
+    }
+    const ip = request.socket.remoteAddress;
+    const entry = authAttempts.get(ip) ?? { count: 0, until: now + 5 * 60_000 };
+    if (entry.count >= 20 || activeAuth >= 4 || (!authAttempts.has(ip) && authAttempts.size >= 2000)) {
+      throw new HttpError(429, 'For mange forsøk. Prøv igjen om noen minutter.');
+    }
+    entry.count++;
+    authAttempts.set(ip, entry);
+    activeAuth++;
+    try {
+      const email = label(body.email, 'e-post', 254).toLowerCase();
+      const password = body.password;
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ||
+          typeof password !== 'string' || password.length < 8 || password.length > 200) {
+        throw new HttpError(400, 'Bruk gyldig e-post og et passord på 8–200 tegn.');
+      }
+      let user = get('SELECT * FROM users WHERE email = ?', email);
+      if (action === 'register') {
+        const salt = randomBytes(16).toString('hex');
+        const hash = (await derive(password, salt, 64)).toString('hex');
+        const saved = run(
+          'INSERT OR IGNORE INTO users (email, salt, password_hash) VALUES (?, ?, ?)', email, salt, hash,
+        );
+        if (!saved.changes) throw new HttpError(409, 'E-postadressen er allerede registrert.');
+        user = { id: saved.lastInsertRowid, email };
+      } else {
+        const actual = await derive(password, user?.salt ?? 'matbod-placeholder', 64);
+        const expected = Buffer.from(user?.password_hash ?? '00'.repeat(64), 'hex');
+        if (!timingSafeEqual(actual, expected) || !user) {
+          throw new HttpError(401, 'Feil e-post eller passord.');
+        }
+      }
+      const session = token();
+      run('DELETE FROM sessions WHERE expires_at <= ?', now);
+      run('INSERT INTO sessions VALUES (?, ?, ?)', digest(session), user.id, now + 30 * 86400_000);
+      return { token: session, email: user.email };
+    } finally {
+      activeAuth--;
+    }
+  }
+
+  async function route(request) {
+    const path = new URL(request.url, 'http://localhost').pathname;
+    const method = request.method;
+    if (method === 'GET' && path === '/health') return { ok: true };
+    const body = method === 'POST' ? await readJson(request) : {};
+    if (method === 'POST' && ['/register', '/login'].includes(path)) {
+      return authenticate(path.slice(1), request, body);
+    }
+
+    const rawToken = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(request.headers.authorization ?? '')?.[1];
+    const tokenHash = rawToken && digest(rawToken);
+    const user = tokenHash && get(
+      `SELECT u.id, u.email FROM users u JOIN sessions s ON s.user_id = u.id
+       WHERE s.token_hash = ? AND s.expires_at > ?`, tokenHash, Date.now(),
+    );
+    if (!user) throw new HttpError(401, 'Logg inn på nytt.');
+    if (method === 'POST' && path === '/logout') {
+      run('DELETE FROM sessions WHERE token_hash = ?', tokenHash);
+      return {};
+    }
+    if (method === 'GET' && path === '/stores') {
+      return {
+        email: user.email,
+        stores: all(`
+          SELECT s.id, s.name, s.owner_id = ? AS owner
+          FROM stores s JOIN members m ON m.store_id = s.id
+          WHERE m.user_id = ? ORDER BY s.id
+        `, user.id, user.id),
+      };
+    }
+    if (method === 'POST' && path === '/stores') {
+      const name = label(body.name, 'bodnavn');
+      return transaction(() => {
+        const id = run('INSERT INTO stores (name, owner_id) VALUES (?, ?)', name, user.id).lastInsertRowid;
+        run('INSERT INTO members VALUES (?, ?)', id, user.id);
+        run('INSERT INTO lists (store_id, name, automatic) VALUES (?, ?, 1)', id, 'Handleliste');
+        return { id };
+      });
+    }
+    if (method === 'POST' && path === '/join') {
+      const code = label(body.code, 'invitasjonskode', 40).replaceAll('-', '').toUpperCase();
+      return transaction(() => {
+        const store = get(
+          'SELECT id FROM stores WHERE invite_hash = ? AND invite_expires_at > ?',
+          digest(code), Date.now(),
+        );
+        if (!store) throw new HttpError(404, 'Invitasjonskoden er brukt, utløpt eller ugyldig.');
+        const joined = run('INSERT OR IGNORE INTO members VALUES (?, ?)', store.id, user.id);
+        if (joined.changes) {
+          run('UPDATE stores SET invite_hash = NULL, invite_expires_at = NULL WHERE id = ?', store.id);
+        }
+        return store;
+      });
+    }
+
+    const match = /^\/stores\/(\d+)\/(snapshot|invite|stock\/add|stock\/take|minimum|restock|lists|items|items\/\d+)$/.exec(path);
+    if (!match) throw new HttpError(404, 'Fant ikke siden.');
+    const storeId = Number(match[1]);
+    const action = match[2];
+    const store = get(
+      'SELECT s.owner_id FROM stores s JOIN members m ON m.store_id = s.id WHERE s.id = ? AND m.user_id = ?',
+      storeId, user.id,
+    );
+    if (!store) throw new HttpError(404, 'Du har ikke tilgang til denne boden.');
+    if (method === 'GET' && action === 'snapshot') return snapshot(storeId);
+    if (method !== 'POST' || action === 'snapshot') throw new HttpError(405, 'Metoden støttes ikke.');
+
+    switch (action) {
+      case 'invite': {
+        if (store.owner_id !== user.id) {
+          throw new HttpError(403, 'Bodens eier kan invitere medlemmer.');
+        }
+        const code = randomBytes(10).toString('hex').toUpperCase();
+        run(
+          'UPDATE stores SET invite_hash = ?, invite_expires_at = ? WHERE id = ?',
+          digest(code), Date.now() + 86400_000, storeId,
+        );
+        return { code: code.match(/.{5}/g).join('-') };
+      }
+      case 'stock/add':
+        return moveStock(storeId, body, action, (code) => {
+          const expiresOn = expiry(body.expiresOn);
+          const quantity = count(body.quantity, 1);
+          let product = get('SELECT * FROM products WHERE store_id = ? AND barcode = ?', storeId, code);
+          if (!product) {
+            const name = label(body.name, 'varenavn');
+            const minimum = count(body.minimum ?? 0, 0);
+            const id = run(
+              'INSERT INTO products (store_id, barcode, name, minimum) VALUES (?, ?, ?, ?)',
+              storeId, code, name, minimum,
+            ).lastInsertRowid;
+            product = { id, name };
+          }
+          run('INSERT INTO batches (product_id, expires_on, quantity) VALUES (?, ?, ?)', product.id, expiresOn, quantity);
+          run('DELETE FROM restock_checks WHERE product_id = ?', product.id);
+          return { name: product.name, expiresOn, quantity };
+        });
+      case 'stock/take':
+        return moveStock(storeId, body, action, (code) => {
+          const batch = get(`
+            SELECT b.id, b.expires_on AS expiresOn, b.quantity, p.name, p.id AS productId
+            FROM batches b JOIN products p ON p.id = b.product_id
+            WHERE p.store_id = ? AND p.barcode = ?
+            ORDER BY b.expires_on IS NULL, b.expires_on, b.id LIMIT 1
+          `, storeId, code);
+          if (!batch) throw new HttpError(404, 'Ingen av denne varen igjen i boden.');
+          if (batch.quantity === 1) run('DELETE FROM batches WHERE id = ?', batch.id);
+          else run('UPDATE batches SET quantity = quantity - 1 WHERE id = ?', batch.id);
+          run('DELETE FROM restock_checks WHERE product_id = ?', batch.productId);
+          return { name: batch.name, expiresOn: batch.expiresOn, quantity: 1 };
+        });
+      case 'minimum': {
+        const minimum = count(body.minimum, 0);
+        const productId = countId(body.id);
+        return transaction(() => {
+          const product = get('SELECT minimum FROM products WHERE id = ? AND store_id = ?', productId, storeId);
+          if (!product) throw new HttpError(404, 'Fant ikke varen.');
+          if (product.minimum !== minimum) {
+            run('UPDATE products SET minimum = ? WHERE id = ?', minimum, productId);
+            run('DELETE FROM restock_checks WHERE product_id = ?', productId);
+          }
+          return {};
+        });
+      }
+      case 'restock': {
+        const productId = countId(body.id);
+        if (typeof body.checked !== 'boolean') throw new HttpError(400, 'Ugyldig avkryssing.');
+        return transaction(() => {
+          const product = get(`
+            SELECT p.minimum - COALESCE(SUM(b.quantity), 0) AS missing
+            FROM products p LEFT JOIN batches b ON b.product_id = p.id
+            WHERE p.store_id = ? AND p.id = ? GROUP BY p.id
+          `, storeId, productId);
+          if (!product || product.missing <= 0) {
+            throw new HttpError(404, 'Varen trenger ikke påfyll nå.');
+          }
+          if (product.missing !== body.quantity) {
+            throw new HttpError(409, 'Antallet har endret seg. Prøv igjen.');
+          }
+          if (body.checked) run('INSERT OR IGNORE INTO restock_checks VALUES (?)', productId);
+          else run('DELETE FROM restock_checks WHERE product_id = ?', productId);
+          return {};
+        });
+      }
+      case 'lists': {
+        const name = label(body.name, 'listenavn');
+        const id = run('INSERT INTO lists (store_id, name) VALUES (?, ?)', storeId, name).lastInsertRowid;
+        return { id };
+      }
+      case 'items': {
+        const list = get('SELECT id FROM lists WHERE id = ? AND store_id = ?', countId(body.listId), storeId);
+        if (!list) throw new HttpError(404, 'Fant ikke listen.');
+        run(
+          'INSERT INTO list_items (list_id, name, quantity) VALUES (?, ?, ?)',
+          list.id, label(body.name, 'varenavn'), count(body.quantity, 1),
+        );
+        return {};
+      }
+      default: {
+        const id = Number(action.slice('items/'.length));
+        if (body.remove === true) {
+          run('DELETE FROM list_items WHERE id = ? AND list_id IN (SELECT id FROM lists WHERE store_id = ?)', id, storeId);
+        } else {
+          if (typeof body.checked !== 'boolean') throw new HttpError(400, 'Ugyldig avkryssing.');
+          run(
+            'UPDATE list_items SET checked = ? WHERE id = ? AND list_id IN (SELECT id FROM lists WHERE store_id = ?)',
+            Number(body.checked), id, storeId,
+          );
+        }
+        return {};
+      }
+    }
+  }
+
+  const server = createServer(async (request, response) => {
+    let status = 200;
+    let payload;
+    try {
+      payload = await route(request);
+    } catch (error) {
+      status = error.status ?? 500;
+      payload = { error: status === 500 ? 'Det oppstod en feil på serveren.' : error.message };
+      if (status === 500) console.error(error);
+    }
+    response.writeHead(status, {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store',
+    });
+    response.end(JSON.stringify(payload));
+  });
+  server.once('close', () => db.close());
+  return server;
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  const database = process.env.MATBOD_DATABASE ?? fileURLToPath(new URL('./data/matbod.sqlite', import.meta.url));
+  const port = Number(process.env.PORT ?? 8080);
+  createMatbod({ database }).listen(port, process.env.HOST ?? '0.0.0.0', () => {
+    console.log(`Matbod API lytter på port ${port}`);
+  });
+}

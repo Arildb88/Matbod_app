@@ -1,0 +1,25 @@
+name: matbod
+description: "Delt matbod og handlelister."
+publish_to: 'none'
+version: 0.1.0+1
+
+environment:
+  sdk: ^3.14.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_localizations:
+    sdk: flutter
+  flutter_secure_storage: ^10.0.0
+  mobile_scanner: ^7.5.0
+  material_ui: ^1.1.0
+  cupertino_ui: ^1.1.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
