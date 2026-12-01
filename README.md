@@ -107,3 +107,30 @@ curl -fsS http://localhost:8080/privacy
 Den offentlige URL-en må gi HTTP 200 over HTTPS uten innlogging før du bruker den i Play Console. Hvis du har Cloudflare Tunnel på hjemmeserveren, kan du publisere `matbod.tempo100.eu` med stifilter `^/privacy/?$` mot `http://127.0.0.1:8080` når tunnelprosessen kjører på verten. En tunnel i en separat container må bruke en adresse som når Matbod-serveren fra containeren. Sett `MATBOD_PRIVACY_WEB_PROVIDER=Cloudflare` hvis du bruker den løsningen. Hvis du bruker en separat offentlig personvernside, sett `MATBOD_PRIVACY_URL` til adressen til den siden. Det er nok at URL-en er konfigurert på serveren for at Matbod-appen skal vise personvernlenken.
 
 `MATBOD_PUBLIC_URL` brukes ved ekstern tilgang til API-et og sosial innlogging. Den variabelen behøves bare hvis du har publisert hele det nødvendige API-et, også for slettesiden på nett. Du kan konfigurere en egen `MATBOD_DELETION_URL` når den nettadressen er tilgjengelig.
+
+## Demokonto for Google Play
+
+Bruk en separat Compose-instans til gjennomgang, med egen SQLite-database og syntetiske varer. Vent til den offentlige HTTPS-adressen er satt opp og testet over mobilnett før du sender appen til gjennomgang.
+
+Kjør dette fra prosjektmappen på hjemmeserveren:
+
+```bash
+sudo env MATBOD_BIND_IP=127.0.0.1 MATBOD_HOST_PORT=8090 MATBOD_REVIEW_INSTANCE=true \
+  docker compose -p matbod-review up -d --build
+curl -fsS http://127.0.0.1:8090/health
+
+sudo -v
+read -r -s -p 'Nytt passord for Google Play: ' matbod_review_password
+printf '\n'
+printf '%s\n' "$matbod_review_password" | \
+  sudo docker compose -p matbod-review exec -T matbod node /app/review-account.mjs google-review@example.com
+unset matbod_review_password
+```
+
+Compose-prosjektet `matbod-review` bruker et eget datavolum. Kontoen er eier av **Matbod Demo** og kan prøve medlemsstyring uten tilgang til private boder. Oppsettet kan kjøres igjen med samme passord. For å bytte passord, logg inn på testkontoen og bruk **Husstand → Profil → Endre passord**.
+
+Koble en offentlig HTTPS-adresse, for eksempel `https://matbod-review.tempo100.eu`, til `http://127.0.0.1:8090` i en reverse proxy eller tunnel som kjører på verten. Test innloggingen fra Android med Wi-Fi slått av. Under **Appinnhold → Apptilgang** i Play Console, legg inn testbruker og passord i feltene Google viser. Bruk deretter denne instruksjonen med den verifiserte adressen:
+
+> Open Matbod and enter https://matbod-review.tempo100.eu in the Server address field. Sign in with the email and password provided. Open Matbod Demo to review pantry inventory and shared shopping lists. To test stock removal without a physical scanner, choose Ta ut → Ekstern strekkodeskanner → Skriv inn strekkode and enter 11111111. Profile and household management are available under Husstand. To test account deletion or changing the password, register a separate disposable account on the same server so that these review credentials remain usable.
+
+[Google Plays krav til innlogging under gjennomgang](https://support.google.com/googleplay/android-developer/answer/15748846)
