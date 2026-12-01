@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="nb">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Slik behandler Matbod personopplysninger og slik sletter du kontoen din.">
+  <title>Personvernerklæring for Matbod</title>
+  <style>
+    :root { color-scheme: light; font-family: system-ui, sans-serif; color: #1d2f27; background: #f5f7f4; }
+    body { margin: 0; }
+    main { max-width: 43rem; margin: auto; padding: clamp(1.4rem, 5vw, 4rem) clamp(1.25rem, 5vw, 3rem); line-height: 1.65; }
+    h1, h2 { line-height: 1.2; color: #245542; }
+    h1 { font-size: clamp(2rem, 6vw, 3.1rem); letter-spacing: -.035em; margin: 0 0 1rem; }
+    h2 { font-size: 1.3rem; margin: 2rem 0 .6rem; }
+    ul { padding-left: 1.3rem; }
+    li + li { margin-top: .45rem; }
+    a { color: #245542; text-underline-offset: .18em; overflow-wrap: anywhere; }
+    a:focus-visible { outline: 2px solid #245542; outline-offset: 4px; }
+    .lead { border-bottom: 1px solid #cddad1; padding-bottom: 1.2rem; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Personvernerklæring for Matbod</h1>
+  <p class="lead">Matbod lar deg holde oversikt over varer og dele beholdning og handlelister med husstanden din.</p>
+
+  <section aria-labelledby="contact">
+    <h2 id="contact">Ansvarlig og kontakt</h2>
+    <p>{{controller}} er behandlingsansvarlig for Matbod. Send spørsmål eller forespørsler om personvern til <a href="{{contactHref}}">{{contact}}</a>.</p>
+  </section>
+
+  <section aria-labelledby="data">
+    <h2 id="data">Opplysninger vi bruker</h2>
+    <ul>
+      <li><strong>Konto og tilgang.</strong> Vi lagrer e-postadressen din, konto-ID, innloggingsøkter og tilknytningen til bodene dine. Bruker du Matbod-passord, lagrer vi en saltet passordhash.</li>
+      <li><strong>Matbod og lister.</strong> Vi lagrer bodnavn, medlemskap, strekkoder, varenavn, antall, minstenivå, utløpsdatoer og innholdet på listene du bruker. Medlemmene i samme bod kan se felles varer og lister. Eieren kan se e-postadressene til medlemmene.</li>
+      <li><strong>Innloggingssikkerhet.</strong> Serveren bruker tilkoblingens IP-adresse midlertidig for å begrense gjentatte passordforsøk.</li>
+    </ul>
+    <p>Kontoopplysninger og innhold brukes for å levere tjenesten du ber om. Behandlingsgrunnlaget er å oppfylle avtalen om bruk av Matbod. For å begrense misbruk av innloggingen bruker vi nødvendig informasjon på grunnlag av vår berettigede interesse i å beskytte tjenesten og brukerkontoene.</p>
+  </section>
+
+  <section aria-labelledby="sharing">
+    <h2 id="sharing">Kamera, strekkoder og eksterne tjenester</h2>
+    <ul>
+      <li><strong>Kamera.</strong> Strekkoden leses på telefonen. Matbod sender strekkoden til sin server for å registrere varen. Kamerabildene behandles på enheten. På Android bruker Matbod Google ML Kit, som kan sende målinger om bruk og ytelse til Google. Se <a href="https://developers.google.com/ml-kit/terms#privacy">Googles informasjon om ML Kit og personvern</a>.</li>
+      <li><strong>Produktnavn.</strong> Når en vare er ny i boden, kan serveren sende strekkoden og appens tekniske identifikasjon til <a href="https://world.openfoodfacts.org/">Open Food Facts</a> for å foreslå et navn. Oppslaget inneholder ingen e-postadresse, husstandsopplysninger eller konto-ID.</li>
+      <li><strong>Google og Facebook.</strong> Når sosial innlogging er aktivert og du velger den, håndterer leverandøren bekreftelsen av identiteten din. Matbod mottar en kontoidentifikator og kan motta e-postadressen din. Matbod lagrer leverandørtilknytningen hvis du bruker den.</li>
+    </ul>
+    {{webProvider}}
+  </section>
+
+  <section aria-labelledby="retention">
+    <h2 id="retention">Lagring og sikkerhet</h2>
+    <p>Matbod lagrer data i en database på hjemmeserveren i Norge. Kontoopplysninger og innhold beholdes så lenge kontoen eller den delte boden trenger dem. Innloggingsøkter utløper etter 30 dager. Passordbytte avslutter øktene på andre enheter.</p>
+    <p>Tilgang til en bod krever innlogging og medlemskap. Ekstern tilkobling til appen bruker HTTPS. Lokal tilkobling kan bruke vanlig HTTP på hjemmenettet, der trafikken mellom telefon og server ikke er kryptert.</p>
+  </section>
+
+  <section aria-labelledby="deletion">
+    <h2 id="deletion">Slett konto</h2>
+    <p>Åpne <strong>Husstand → Profil → Slett konto</strong> i Matbod. {{deletionLink}} Du kan også sende en forespørsel til <a href="{{contactHref}}">{{contact}}</a>.</p>
+    <p>Ved sletting fjernes kontoen, innloggingsøktene og leverandørtilknytningene fra den aktive databasen. En bod du eier alene slettes med innholdet. Er det andre medlemmer i boden, beholdes felles varer og lister, og den som har vært medlem lengst overtar som eier.</p>
+    {{backups}}
+  </section>
+
+  <section aria-labelledby="rights">
+    <h2 id="rights">Dine rettigheter</h2>
+    <p>Du kan be om innsyn, retting eller sletting. Der reglene gir deg rett til det, kan du også be om begrensning eller dataportabilitet, eller protestere mot behandling basert på en berettiget interesse. Du kan klage til <a href="https://www.datatilsynet.no/">Datatilsynet</a>.</p>
+  </section>
+</main>
+</body>
+</html>

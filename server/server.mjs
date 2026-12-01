@@ -7,6 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { createOAuth } from './oauth.mjs';
 import { createProductCatalog } from './catalog.mjs';
+import { privacyPage } from './privacy.mjs';
 
 const derive = promisify(scrypt);
 const token = () => randomBytes(32).toString('base64url');
@@ -90,6 +91,10 @@ export function createMatbod({ database = ':memory:', env = process.env, exchang
   const deletionUrl = publicLink(env.MATBOD_DELETION_URL) ??
     (publicLink(env.MATBOD_PUBLIC_URL) &&
       `${env.MATBOD_PUBLIC_URL.replace(/\/+$/, '')}/delete-account`);
+  const privacy = privacyPage(env, deletionUrl);
+  const privacyUrl = publicLink(env.MATBOD_PRIVACY_URL) ??
+    (privacy && publicLink(env.MATBOD_PUBLIC_URL) ?
+      `${env.MATBOD_PUBLIC_URL.replace(/\/+$/, '')}/privacy` : null);
   if (database !== ':memory:') mkdirSync(dirname(database), { recursive: true });
   const db = new DatabaseSync(database);
   db.exec(`
@@ -404,6 +409,10 @@ export function createMatbod({ database = ':memory:', env = process.env, exchang
     const path = url.pathname;
     const method = request.method;
     if (method === 'GET' && path === '/health') return { ok: true };
+    if (['GET', 'HEAD'].includes(method) && ['/privacy', '/privacy/'].includes(path)) {
+      if (!privacy) throw new HttpError(503, 'Personvernsiden mangler kontaktinformasjon.');
+      return { page: privacy, type: 'text/html', privacy: true };
+    }
     if (method === 'GET' && ['/delete-account', '/delete-account.js'].includes(path)) {
       const script = path.endsWith('.js');
       return {
@@ -419,7 +428,7 @@ export function createMatbod({ database = ':memory:', env = process.env, exchang
     if (method === 'GET' && path === '/auth/options') {
       return {
         providers: oauth.available,
-        privacyUrl: publicLink(env.MATBOD_PRIVACY_URL),
+        privacyUrl,
         deletionUrl,
       };
     }
@@ -446,7 +455,7 @@ export function createMatbod({ database = ':memory:', env = process.env, exchang
         stores: userStores(user.id),
         providers: oauth.available,
         linked: all('SELECT provider FROM identities WHERE user_id = ?', user.id).map((row) => row.provider),
-        privacyUrl: publicLink(env.MATBOD_PRIVACY_URL),
+        privacyUrl,
         deletionUrl,
       };
     }
@@ -692,9 +701,11 @@ export function createMatbod({ database = ':memory:', env = process.env, exchang
       response.writeHead(200, {
         'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store',
         'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff',
-        'Content-Security-Policy': "default-src 'none'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'",
+        'Content-Security-Policy': payload.privacy
+          ? "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'"
+          : "default-src 'none'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'",
       });
-      response.end(body);
+      response.end(request.method === 'HEAD' ? undefined : body);
       return;
     }
     response.writeHead(status, {

@@ -86,3 +86,24 @@ Appen åpner en eventuell offentlig personvernerklæring som er satt i `MATBOD_P
 ## Varenavn fra strekkode
 
 Ved innlegging bruker Matbod først varenavnet som allerede er lagret i boden. For nye strekkoder kan serveren foreslå navn fra [Open Food Facts](https://world.openfoodfacts.org/), med norske navn først når de finnes. Forslaget kan redigeres. Eksternt oppslag sender bare strekkoden og Matbods User-Agent. Manglende dekning eller brudd i nettforbindelsen kan håndteres med manuell registrering. Kontroller utløpsdatoen på pakken, siden oppslaget gir produktnavnet.
+
+## Personvernside i Docker
+
+Matbod kan vise personvernerklæringen på `/privacy` uten innlogging. Sett inn faktiske verdier i `.env` og start containeren på nytt fra den eksisterende prosjektmappen:
+
+```dotenv
+MATBOD_PRIVACY_CONTROLLER="Fornavn Etternavn"
+MATBOD_PRIVACY_EMAIL=kontakt@example.no
+MATBOD_PRIVACY_URL=https://matbod.tempo100.eu/privacy
+```
+
+Ved bruk av en offentlig proxy kan du oppgi leverandør i `MATBOD_PRIVACY_WEB_PROVIDER` (for eksempel `Cloudflare`). Hvis databasen sikkerhetskopieres, bruk `MATBOD_PRIVACY_BACKUP_RETENTION` til å beskrive faktisk oppbevaring og sletting av kopiene.
+
+```sh
+sudo docker compose up -d --build
+curl -fsS http://localhost:8080/privacy
+```
+
+Den offentlige URL-en må gi HTTP 200 over HTTPS uten innlogging før du bruker den i Play Console. Hvis du har Cloudflare Tunnel på hjemmeserveren, kan du publisere `matbod.tempo100.eu` med stifilter `^/privacy/?$` mot `http://127.0.0.1:8080` når tunnelprosessen kjører på verten. En tunnel i en separat container må bruke en adresse som når Matbod-serveren fra containeren. Sett `MATBOD_PRIVACY_WEB_PROVIDER=Cloudflare` hvis du bruker den løsningen. Hvis du bruker en separat offentlig personvernside, sett `MATBOD_PRIVACY_URL` til adressen til den siden. Det er nok at URL-en er konfigurert på serveren for at Matbod-appen skal vise personvernlenken.
+
+`MATBOD_PUBLIC_URL` brukes ved ekstern tilgang til API-et og sosial innlogging. Den variabelen behøves bare hvis du har publisert hele det nødvendige API-et, også for slettesiden på nett. Du kan konfigurere en egen `MATBOD_DELETION_URL` når den nettadressen er tilgjengelig.

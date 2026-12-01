@@ -300,3 +300,24 @@ test('barcode lookup uses household names first and degrades to manual entry', a
     '/api/v3/product/4006381333931', '/api/v3/product/12345678', '/api/v3/product/0012345678901',
   ]);
 });
+
+test('privacy page is public without exposing settings beyond its configured contact', async (t) => {
+  const call = await startTestServer(t, {
+    env: {
+      MATBOD_PUBLIC_URL: 'https://matbod.example.net',
+      MATBOD_PRIVACY_CONTROLLER: 'Matbod <Eksempel>',
+      MATBOD_PRIVACY_EMAIL: 'privacy@example.net',
+      MATBOD_PRIVACY_WEB_PROVIDER: 'Provider & Co',
+      MATBOD_PRIVACY_BACKUP_RETENTION: 'Kopier roteres etter 14 dager.',
+    },
+  });
+  const page = await call('/privacy');
+  assert.match(page, /Personvernerklæring for Matbod/);
+  assert.match(page, /Matbod &lt;Eksempel&gt;/);
+  assert.match(page, /mailto:privacy@example.net/);
+  assert.match(page, /Provider &amp; Co/);
+  assert.match(page, /Kopier roteres etter 14 dager/);
+  assert.match(page, /https:\/\/matbod.example.net\/delete-account/);
+  assert.equal(await call('/privacy/'), page);
+  assert.equal((await call('/auth/options')).privacyUrl, 'https://matbod.example.net/privacy');
+});
