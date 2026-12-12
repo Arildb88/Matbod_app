@@ -3,10 +3,10 @@ name: Matbod web build
 on:
   push:
     branches:
-      - feature/matbod-web-demo
+      - feature/matbod-review-web
   pull_request:
     branches:
-      - feature/matbod-barcode
+      - feature/matbod-review
 
 jobs:
   web-build:
