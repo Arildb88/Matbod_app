@@ -1,6 +1,7 @@
 import 'dart:convert';
-import 'dart:io';
 import 'dart:math';
+
+import 'package:http/http.dart' as http;
 
 typedef Json = Map<String, dynamic>;
 
@@ -20,7 +21,7 @@ String newOperationKey() {
 
 String normalizeBarcode(String input) {
   final code = input.trim();
-  return RegExp(r'^\d{12}$').hasMatch(code) ? '0$code' : code;
+  return RegExp(r'^\\d{12}$').hasMatch(code) ? '0$code' : code;
 }
 
 class MatbodApi {
@@ -50,17 +51,19 @@ class MatbodApi {
     if (host == 'localhost' || host == '::1' || host.endsWith('.local')) {
       return true;
     }
-    final address = InternetAddress.tryParse(host);
-    if (address == null || address.type != InternetAddressType.IPv4) {
+    final parts = host.split('.');
+    if (parts.length != 4) return false;
+    final bytes = parts.map(int.tryParse).toList();
+    if (bytes.any((part) => part == null || part < 0 || part > 255)) {
       return false;
     }
-    final bytes = address.rawAddress;
-    // Private networks, loopback and shared address space (including Tailscale).
-    return bytes[0] == 10 ||
-        bytes[0] == 127 ||
-        (bytes[0] == 172 && bytes[1] >= 16 && bytes[1] <= 31) ||
-        (bytes[0] == 192 && bytes[1] == 168) ||
-        (bytes[0] == 100 && bytes[1] >= 64 && bytes[1] <= 127);
+    final first = bytes[0]!;
+    final second = bytes[1]!;
+    return first == 10 ||
+        first == 127 ||
+        (first == 172 && second >= 16 && second <= 31) ||
+        (first == 192 && second == 168) ||
+        (first == 100 && second >= 64 && second <= 127);
   }
 
   bool get supportsSocialLogin => base.scheme == 'https';
@@ -78,24 +81,23 @@ class MatbodApi {
     Json? body,
     Map<String, String>? query,
   ]) async {
-    final client = HttpClient()..connectionTimeout = const Duration(seconds: 6);
+    final client = http.Client();
     try {
       return await (() async {
         final uri = base.replace(
           path: '${base.path}$path',
           queryParameters: query,
         );
-        final request = await client.openUrl(method, uri);
-        request.followRedirects = false;
+        final request = http.Request(method, uri)..followRedirects = false;
         if (token != null) {
-          request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
+          request.headers['Authorization'] = 'Bearer $token';
         }
         if (body != null) {
-          request.headers.contentType = ContentType.json;
-          request.write(jsonEncode(body));
+          request.headers['Content-Type'] = 'application/json';
+          request.body = jsonEncode(body);
         }
-        final response = await request.close();
-        final text = await utf8.decoder.bind(response).join();
+        final response = await client.send(request);
+        final text = await response.stream.bytesToString();
         Object? data;
         try {
           data = jsonDecode(text);
@@ -120,37 +122,7 @@ class MatbodApi {
         'Får ikke kontakt med Matbod-serveren. Sjekk adressen og nettverket.',
       );
     } finally {
-      client.close(force: true);
+      client.close();
     }
   }
-}
-
-class Pantry {
-  const Pantry.empty()
-    : products = const [],
-      batches = const [],
-      lists = const [],
-      items = const [],
-      lowStock = const [];
-
-  Pantry.fromJson(Json json)
-    : products = rows(json, 'products'),
-      batches = rows(json, 'batches'),
-      lists = rows(json, 'lists'),
-      items = rows(json, 'items'),
-      lowStock = rows(json, 'lowStock');
-
-  final List<Json> products;
-  final List<Json> batches;
-  final List<Json> lists;
-  final List<Json> items;
-  final List<Json> lowStock;
-}
-
-List<Json> rows(Json json, String key) => (json[key] as List).cast<Json>();
-
-String displayDate(String? iso) {
-  if (iso == null) return 'Uten dato';
-  final parts = iso.split('-');
-  return '${parts[2]}.${parts[1]}.${parts[0]}';
 }
