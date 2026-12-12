@@ -21,7 +21,7 @@ String newOperationKey() {
 
 String normalizeBarcode(String input) {
   final code = input.trim();
-  return RegExp(r'^\\d{12}$').hasMatch(code) ? '0$code' : code;
+  return RegExp(r'^\d{12}$').hasMatch(code) ? '0$code' : code;
 }
 
 class MatbodApi {
