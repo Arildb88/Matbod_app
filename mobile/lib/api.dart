@@ -126,3 +126,33 @@ class MatbodApi {
     }
   }
 }
+
+class Pantry {
+  const Pantry.empty()
+    : products = const [],
+      batches = const [],
+      lists = const [],
+      items = const [],
+      lowStock = const [];
+
+  Pantry.fromJson(Json json)
+    : products = rows(json, 'products'),
+      batches = rows(json, 'batches'),
+      lists = rows(json, 'lists'),
+      items = rows(json, 'items'),
+      lowStock = rows(json, 'lowStock');
+
+  final List<Json> products;
+  final List<Json> batches;
+  final List<Json> lists;
+  final List<Json> items;
+  final List<Json> lowStock;
+}
+
+List<Json> rows(Json json, String key) => (json[key] as List).cast<Json>();
+
+String displayDate(String? iso) {
+  if (iso == null) return 'Uten dato';
+  final parts = iso.split('-');
+  return '${parts[2]}.${parts[1]}.${parts[0]}';
+}
