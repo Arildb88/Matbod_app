@@ -1,0 +1,9 @@
+{
+  "name": "Matbod",
+  "short_name": "Matbod",
+  "start_url": ".",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#ffffff",
+  "description": "Matbod hjelper deg med oversikt over matvarer og holdbarhet."
+}
