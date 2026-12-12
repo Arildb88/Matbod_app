@@ -1,0 +1,26 @@
+name: Matbod web build
+
+on:
+  push:
+    branches:
+      - feature/matbod-web-demo
+  pull_request:
+    branches:
+      - feature/matbod-barcode
+
+jobs:
+  web-build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter analyze
+      - run: flutter test
+      - run: flutter build web --release --dart-define=MATBOD_API_URL=https://matbod.tempo100.eu/api
