@@ -16,5 +16,16 @@ services:
       - matbod-data:/app/data
     restart: unless-stopped
 
+  matbod-web:
+    build:
+      context: .
+      dockerfile: mobile/Dockerfile.web
+    container_name: matbod-web
+    depends_on:
+      - matbod
+    ports:
+      - "${MATBOD_WEB_BIND_IP:-127.0.0.1}:${MATBOD_WEB_HOST_PORT:-8091}:80"
+    restart: unless-stopped
+
 volumes:
   matbod-data:
