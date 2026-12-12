@@ -25,4 +25,4 @@ jobs:
       - run: flutter test
       - run: flutter build web --release --dart-define=MATBOD_API_URL=https://matbod.tempo100.eu/api
       - name: Build web container
-        run: docker build -t matbod-web-test -f mobile/Dockerfile.web ..
+        run: docker build -t matbod-web-test -f Dockerfile.web ..
