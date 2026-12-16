@@ -1083,9 +1083,20 @@ class _HomePageState extends State<HomePage> {
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(
-      title: const Text(
-        'Matbod',
-        style: TextStyle(color: _pine, fontWeight: FontWeight.w800),
+      title: Tooltip(
+        message: 'Gå til hovedsiden',
+        child: TextButton(
+          onPressed: () => setState(() => _tab = 0),
+          style: TextButton.styleFrom(
+            foregroundColor: _pine,
+            padding: const EdgeInsets.symmetric(horizontal: 6),
+          ),
+          child: Text(
+            'Matbod',
+            style: Theme.of(context).textTheme.titleLarge
+                ?.copyWith(fontWeight: FontWeight.w800),
+          ),
+        ),
       ),
       actions: [
         if (_store != null)
