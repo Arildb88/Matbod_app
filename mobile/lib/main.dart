@@ -440,6 +440,7 @@ class HomePage extends StatefulWidget {
 }
 
 class _HomePageState extends State<HomePage> {
+  final _productSearch = TextEditingController();
   List<Json> _stores = [];
   Json? _store;
   Pantry _pantry = const Pantry.empty();
@@ -470,6 +471,7 @@ class _HomePageState extends State<HomePage> {
   @override
   void dispose() {
     _poll?.cancel();
+    _productSearch.dispose();
     super.dispose();
   }
 
@@ -483,6 +485,7 @@ class _HomePageState extends State<HomePage> {
       final store =
           stores.where((s) => s['id'] == selected).firstOrNull ??
           stores.firstOrNull;
+      if (store?['id'] != _store?['id']) _productSearch.clear();
       setState(() {
         _email = result['email'] as String;
         _stores = stores;
@@ -824,6 +827,7 @@ class _HomePageState extends State<HomePage> {
 
   Widget _inventory() {
     final stocks = _pantry.products.where((p) => p['quantity'] != 0).length;
+    final query = _productSearch.text.trim().toLowerCase();
     final now = DateTime.now();
     final today = DateTime.utc(now.year, now.month, now.day);
     final batchesByProduct = <int, List<Json>>{};
@@ -835,6 +839,9 @@ class _HomePageState extends State<HomePage> {
     final urgent = <Widget>[];
     final other = <Widget>[];
     for (final product in _pantry.products) {
+      if (!(product['name'] as String).toLowerCase().startsWith(query)) {
+        continue;
+      }
       final batches = batchesByProduct[product['id']] ?? const <Json>[];
       final trackedDates = batches
           .where((batch) => batch['ignoreExpiry'] != 1)
@@ -907,6 +914,25 @@ class _HomePageState extends State<HomePage> {
       ),
       const SizedBox(height: 18),
       Text('Varer', style: Theme.of(context).textTheme.titleLarge),
+      const SizedBox(height: 8),
+      TextField(
+        key: const ValueKey('product-search'),
+        controller: _productSearch,
+        textInputAction: TextInputAction.search,
+        onChanged: (_) => setState(() {}),
+        decoration: InputDecoration(
+          labelText: 'Søk etter vare',
+          prefixIcon: const Icon(Icons.search),
+          suffixIcon: _productSearch.text.isEmpty
+              ? null
+              : IconButton(
+                  onPressed: () => setState(_productSearch.clear),
+                  tooltip: 'Tøm søk',
+                  icon: const Icon(Icons.clear),
+                ),
+        ),
+      ),
+      const SizedBox(height: 8),
       if (_pantry.products.isEmpty)
         const Card(
           child: ListTile(
@@ -915,7 +941,9 @@ class _HomePageState extends State<HomePage> {
               'Velg «Legg inn» for å registrere den første varen.',
             ),
           ),
-        ),
+        )
+      else if (urgent.isEmpty && other.isEmpty)
+        const ListTile(title: Text('Ingen varer matcher søket.')),
       ...urgent,
       ...other,
     ]);
