@@ -48,6 +48,16 @@ test('shared inventory, soonest expiry, retries, stock minimum and shared lists'
   await add(owner, 'no-date', null);
   await add(owner, 'late', '2027-04-01');
   assert.equal((await snapshot()).products[0].quantity, 4);
+  const soon = (await snapshot()).batches[0];
+  assert.equal(soon.ignoreExpiry, 0);
+  const ignore = '/stock/ignore-expiry';
+  const toggle = { batchId: soon.id, ignoreExpiry: true };
+  await call(prefix + ignore, member, toggle);
+  assert.equal((await snapshot()).batches[0].ignoreExpiry, 1);
+  assert.equal((await snapshot()).batches[0].expiresOn, soon.expiresOn);
+  const otherStore = await call('/stores', member, { name: 'Annen bod' });
+  await call(`/stores/${otherStore.id}${ignore}`, member, toggle, 404);
+  await call(prefix + ignore, outsider, toggle, 404);
 
   const [first, retry] = await Promise.all([take(owner, 'take-1'), take(owner, 'take-1')]);
   assert.deepEqual(first, retry);
@@ -65,7 +75,14 @@ test('shared inventory, soonest expiry, retries, stock minimum and shared lists'
   assert.equal((await take(owner, 'take-4')).expiresOn, null);
   assert.equal((await snapshot()).lowStock[0].checked, 0);
   await take(owner, 'take-5', 404);
-  await add(member, 'refill', '2027-06-01', 3);
+  await call(prefix + '/stock/add', member, {
+    barcode, operationKey: 'refill', expiresOn: '2027-06-01',
+    quantity: 3, ignoreExpiry: true,
+  });
+  const refilled = (await snapshot()).batches[0];
+  assert.equal(refilled.ignoreExpiry, 1);
+  await call(prefix + ignore, owner, { batchId: refilled.id, ignoreExpiry: false });
+  assert.equal((await snapshot(member)).batches[0].ignoreExpiry, 0);
   assert.deepEqual((await snapshot()).lowStock, []);
   await call(prefix + '/minimum', member, { id: product.id, minimum: 4 });
   assert.equal((await snapshot()).lowStock[0].quantity, 1);

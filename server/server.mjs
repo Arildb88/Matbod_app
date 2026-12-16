@@ -174,6 +174,9 @@ export function createMatbod({ database = ':memory:', env = process.env, exchang
       `);
     }
     db.exec('CREATE UNIQUE INDEX IF NOT EXISTS members_join_order ON members(store_id, join_order)');
+    if (!all('PRAGMA table_info(batches)').some((column) => column.name === 'ignore_expiry')) {
+      db.exec('ALTER TABLE batches ADD COLUMN ignore_expiry INTEGER NOT NULL DEFAULT 0');
+    }
   });
 
   function addMember(storeId, userId) {
@@ -214,7 +217,8 @@ export function createMatbod({ database = ':memory:', env = process.env, exchang
       WHERE p.store_id = ? GROUP BY p.id ORDER BY p.name COLLATE NOCASE, p.id
     `, storeId);
     const batches = all(`
-      SELECT b.id, b.product_id AS productId, b.expires_on AS expiresOn, b.quantity
+      SELECT b.id, b.product_id AS productId, b.expires_on AS expiresOn, b.quantity,
+        b.ignore_expiry AS ignoreExpiry
       FROM batches b JOIN products p ON p.id = b.product_id
       WHERE p.store_id = ? ORDER BY b.expires_on IS NULL, b.expires_on, b.id
     `, storeId);
@@ -525,7 +529,7 @@ export function createMatbod({ database = ':memory:', env = process.env, exchang
       });
     }
 
-    const match = /^\/stores\/(\d+)\/(snapshot|invite|leave|members|members\/remove|product-lookup|stock\/add|stock\/take|minimum|restock|lists|items|items\/\d+)$/.exec(path);
+    const match = /^\/stores\/(\d+)\/(snapshot|invite|leave|members|members\/remove|product-lookup|stock\/(?:add|take|ignore-expiry)|minimum|restock|lists|items|items\/\d+)$/.exec(path);
     if (!match) throw new HttpError(404, 'Fant ikke siden.');
     const storeId = Number(match[1]);
     const action = match[2];
@@ -594,6 +598,9 @@ export function createMatbod({ database = ':memory:', env = process.env, exchang
           : barcode(body.barcode);
         return moveStock(storeId, body, action, code, () => {
           const expiresOn = expiry(body.expiresOn);
+          if (body.ignoreExpiry !== undefined && typeof body.ignoreExpiry !== 'boolean') {
+            throw new HttpError(400, 'Velg om datoen skal ignoreres.');
+          }
           const quantity = count(body.quantity, 1);
           let product = get('SELECT * FROM products WHERE store_id = ? AND barcode = ?', storeId, code);
           if (!product) {
@@ -605,7 +612,10 @@ export function createMatbod({ database = ':memory:', env = process.env, exchang
             ).lastInsertRowid;
             product = { id, name };
           }
-          run('INSERT INTO batches (product_id, expires_on, quantity) VALUES (?, ?, ?)', product.id, expiresOn, quantity);
+          run(
+            'INSERT INTO batches (product_id, expires_on, quantity, ignore_expiry) VALUES (?, ?, ?, ?)',
+            product.id, expiresOn, quantity, Number(body.ignoreExpiry === true),
+          );
           run('DELETE FROM restock_checks WHERE product_id = ?', product.id);
           return { name: product.name, expiresOn, quantity };
         });
@@ -629,6 +639,17 @@ export function createMatbod({ database = ':memory:', env = process.env, exchang
           run('DELETE FROM restock_checks WHERE product_id = ?', batch.productId);
           return { name: batch.name, expiresOn: batch.expiresOn, quantity: 1 };
         });
+      }
+      case 'stock/ignore-expiry': {
+        if (typeof body.ignoreExpiry !== 'boolean') {
+          throw new HttpError(400, 'Velg om datoen skal ignoreres.');
+        }
+        const result = run(`
+          UPDATE batches SET ignore_expiry = ?
+          WHERE id = ? AND product_id IN (SELECT id FROM products WHERE store_id = ?)
+        `, Number(body.ignoreExpiry), countId(body.batchId), storeId);
+        if (!result.changes) throw new HttpError(404, 'Fant ikke varepartiet.');
+        return {};
       }
       case 'minimum': {
         const minimum = count(body.minimum, 0);

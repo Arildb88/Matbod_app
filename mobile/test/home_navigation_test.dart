@@ -7,9 +7,18 @@ class _HomeApi extends MatbodApi {
   _HomeApi() : super(Uri.parse('https://matbod.example.org'));
 
   final additions = <Json>[];
+  final products = <Json>[];
+  final batches = <Json>[];
 
   @override
   Future<Json> post(String path, [Json body = const {}]) async {
+    if (path == '/stores/1/stock/ignore-expiry') {
+      final batch = batches.singleWhere(
+        (batch) => batch['id'] == body['batchId'],
+      );
+      batch['ignoreExpiry'] = body['ignoreExpiry'] == true ? 1 : 0;
+      return {};
+    }
     expect(path, '/stores/1/stock/add');
     additions.add(body);
     return {'name': body['name'], 'quantity': body['quantity']};
@@ -24,8 +33,8 @@ class _HomeApi extends MatbodApi {
       ],
     },
     '/stores/1/snapshot' => {
-      'products': [],
-      'batches': [],
+      'products': products,
+      'batches': batches,
       'lists': [],
       'items': [],
       'lowStock': [],
@@ -91,6 +100,8 @@ void main() {
       'Hjemmelaget suppe',
     );
     await tester.enterText(find.widgetWithText(TextFormField, 'Antall'), '3');
+    await tester.ensureVisible(find.text('Ignorer dato'));
+    await tester.tap(find.text('Ignorer dato'));
     await tester.tap(
       find.descendant(of: form, matching: find.text('Legg inn')),
     );
@@ -102,9 +113,53 @@ void main() {
       'quantity': 3,
       'minimum': 0,
       'expiresOn': null,
+      'ignoreExpiry': true,
     });
     expect(form, findsNothing);
     expect(find.text('La inn 3 × Hjemmelaget suppe.'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('inventory warns about dates and can hide one batch warning', (
+    tester,
+  ) async {
+    final api = _HomeApi();
+    final now = DateTime.now();
+    final today = DateTime.utc(now.year, now.month, now.day);
+    String date(int days) =>
+        today.add(Duration(days: days)).toIso8601String().split('T').first;
+    api.products.add({'id': 1, 'name': 'Melk', 'quantity': 3, 'minimum': 0});
+    for (final (id, days, ignored) in [(1, -1, 0), (2, 7, 0), (3, 8, 0)]) {
+      api.batches.add({
+        'id': id,
+        'productId': 1,
+        'quantity': 1,
+        'expiresOn': date(days),
+        'ignoreExpiry': ignored,
+      });
+    }
+    await tester.pumpWidget(
+      MaterialApp(
+        home: HomePage(api: api, onLogout: ({bool revoke = true}) async {}),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final expired = find.text('Utgått på dato · ${displayDate(date(-1))}');
+    final soon = find.text('Går snart ut · ${displayDate(date(7))}');
+    expect(expired, findsOneWidget);
+    expect(soon, findsOneWidget);
+    await tester.tap(find.text('Melk'));
+    await tester.pumpAndSettle();
+    final option = find.byKey(const ValueKey('expiry-1'));
+    await tester.ensureVisible(option);
+    await tester.tap(option);
+    await tester.pumpAndSettle();
+    expect(expired, findsNothing);
+    expect(soon, findsOneWidget);
+    expect(tester.widget<CheckboxListTile>(option).value, isTrue);
+    await tester.tap(option);
+    await tester.pumpAndSettle();
+    expect(expired, findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 }

@@ -405,6 +405,31 @@ class _SignInPageState extends State<SignInPage> {
 
 enum _StockInput { camera, external, manual }
 
+const _expiryWarningDays = 7;
+
+enum _ExpiryWarning {
+  expired('Utgått på dato'),
+  today('Går ut i dag'),
+  soon('Går snart ut');
+
+  const _ExpiryWarning(this.label);
+  final String label;
+}
+
+_ExpiryWarning? _expiryWarning(String? date, DateTime today) {
+  final expiry = DateTime.tryParse(date ?? '');
+  if (expiry == null) return null;
+  final days = DateTime.utc(
+    expiry.year,
+    expiry.month,
+    expiry.day,
+  ).difference(today).inDays;
+  if (days < 0) return _ExpiryWarning.expired;
+  if (days == 0) return _ExpiryWarning.today;
+  if (days <= _expiryWarningDays) return _ExpiryWarning.soon;
+  return null;
+}
+
 class HomePage extends StatefulWidget {
   const HomePage({super.key, required this.api, required this.onLogout});
   final MatbodApi api;
@@ -799,6 +824,34 @@ class _HomePageState extends State<HomePage> {
 
   Widget _inventory() {
     final stocks = _pantry.products.where((p) => p['quantity'] != 0).length;
+    final now = DateTime.now();
+    final today = DateTime.utc(now.year, now.month, now.day);
+    final batchesByProduct = <int, List<Json>>{};
+    for (final batch in _pantry.batches) {
+      batchesByProduct
+          .putIfAbsent(batch['productId'] as int, () => [])
+          .add(batch);
+    }
+    final urgent = <Widget>[];
+    final other = <Widget>[];
+    for (final product in _pantry.products) {
+      final batches = batchesByProduct[product['id']] ?? const <Json>[];
+      final trackedDates = batches
+          .where((batch) => batch['ignoreExpiry'] != 1)
+          .map((batch) => batch['expiresOn'] as String?)
+          .nonNulls;
+      final firstDate = trackedDates.firstOrNull;
+      final warning = _expiryWarning(firstDate, today);
+      final nextDate = warning == _ExpiryWarning.expired
+          ? trackedDates.where((date) {
+              final status = _expiryWarning(date, today);
+              return status != null && status != warning;
+            }).firstOrNull
+          : null;
+      (warning != null ? urgent : other).add(
+        _productCard(product, batches, today, firstDate, warning, nextDate),
+      );
+    }
     return _content([
       Card(
         color: _pine,
@@ -863,40 +916,66 @@ class _HomePageState extends State<HomePage> {
             ),
           ),
         ),
-      for (final product in _pantry.products) _productCard(product),
+      ...urgent,
+      ...other,
     ]);
   }
 
-  Widget _productCard(Json product) {
-    final batches = _pantry.batches
-        .where((batch) => batch['productId'] == product['id'])
-        .toList();
+  Widget _productCard(
+    Json product,
+    List<Json> batches,
+    DateTime today,
+    String? firstDate,
+    _ExpiryWarning? warning,
+    String? nextDate,
+  ) {
     final quantity = product['quantity'] as int;
     final minimum = product['minimum'] as int;
     final low = quantity < minimum;
-    final firstDate = batches.firstOrNull?['expiresOn'] as String?;
+    final expiryColor = warning == _ExpiryWarning.expired
+        ? Theme.of(context).colorScheme.error
+        : const Color(0xFF805400);
     return Card(
+      key: ValueKey(product['id']),
       clipBehavior: Clip.antiAlias,
       child: ExpansionTile(
         key: PageStorageKey('product-${product['id']}'),
         shape: const Border(),
-        leading: Icon(
-          low ? Icons.shopping_cart_outlined : Icons.inventory_2_outlined,
-          color: _pine,
-        ),
+        leading: warning != null
+            ? Icon(Icons.warning_amber_rounded, color: expiryColor)
+            : Icon(
+                low ? Icons.shopping_cart_outlined : Icons.inventory_2_outlined,
+                color: _pine,
+              ),
         title: Text(product['name'] as String),
-        subtitle: Text(
-          '${low ? '$quantity stk · under minimum ($minimum)' : '$quantity stk'}'
-          '${firstDate == null ? '' : ' · ${displayDate(firstDate)}'}',
+        subtitle: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              '${low ? '$quantity stk · under minimum ($minimum)' : '$quantity stk'}'
+              '${firstDate == null || warning != null ? '' : ' · ${displayDate(firstDate)}'}',
+            ),
+            if (warning != null)
+              Text(
+                '${warning.label} · ${displayDate(firstDate)}',
+                style: TextStyle(
+                  color: expiryColor,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            if (nextDate != null)
+              Text(
+                '${_expiryWarning(nextDate, today)!.label} · ${displayDate(nextDate)}',
+                style: const TextStyle(
+                  color: Color(0xFF805400),
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+          ],
         ),
         children: [
-          for (final batch in batches)
-            ListTile(
-              dense: true,
-              leading: const Icon(Icons.event_outlined),
-              title: Text(displayDate(batch['expiresOn'] as String?)),
-              trailing: Text('${batch['quantity']} stk'),
-            ),
+          for (final batch in batches) _batchTile(batch, today),
           if (quantity > 0)
             ListTile(
               leading: const Icon(Icons.remove_circle_outline),
@@ -918,6 +997,38 @@ class _HomePageState extends State<HomePage> {
           ),
         ],
       ),
+    );
+  }
+
+  Widget _batchTile(Json batch, DateTime today) {
+    final date = batch['expiresOn'] as String?;
+    final ignored = batch['ignoreExpiry'] == 1;
+    final warning = ignored ? null : _expiryWarning(date, today);
+    final title = Text('${displayDate(date)} · ${batch['quantity']} stk');
+    if (date == null && !ignored) {
+      return ListTile(
+        dense: true,
+        leading: const Icon(Icons.event_outlined),
+        title: title,
+      );
+    }
+    return CheckboxListTile(
+      key: ValueKey('expiry-${batch['id']}'),
+      dense: true,
+      title: title,
+      subtitle: Text(
+        warning == null ? 'Ignorer dato' : '${warning.label} · Ignorer dato',
+      ),
+      value: ignored,
+      onChanged: _writing
+          ? null
+          : (value) => _write(() async {
+              await widget.api.post('$_storePath/stock/ignore-expiry', {
+                'batchId': batch['id'],
+                'ignoreExpiry': value!,
+              });
+              await _refresh();
+            }),
     );
   }
 
@@ -1268,6 +1379,7 @@ class _AddBatchDialogState extends State<_AddBatchDialog> {
   final _quantity = TextEditingController(text: '1');
   final _minimum = TextEditingController(text: '0');
   DateTime? _date;
+  bool _ignoreExpiry = false;
   bool _saving = false;
   String? _error;
   String? _operationKey;
@@ -1281,6 +1393,7 @@ class _AddBatchDialogState extends State<_AddBatchDialog> {
       if (_manual && barcode.isNotEmpty) 'barcode': barcode,
       'quantity': int.parse(_quantity.text),
       'expiresOn': _date?.toIso8601String().split('T').first,
+      'ignoreExpiry': _ignoreExpiry,
       if (widget.product == null) ...{
         'name': _name.text.trim(),
         'minimum': int.parse(_minimum.text),
@@ -1414,6 +1527,18 @@ class _AddBatchDialogState extends State<_AddBatchDialog> {
                 )
               else
                 const Text('Dato er valgfri.'),
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Ignorer dato'),
+                subtitle: const Text('Skjul datovarsler for dette partiet.'),
+                value: _ignoreExpiry,
+                onChanged: _saving
+                    ? null
+                    : (value) => setState(() {
+                        _operationKey = null;
+                        _ignoreExpiry = value!;
+                      }),
+              ),
               if (_error case final String error)
                 Text(
                   error,
