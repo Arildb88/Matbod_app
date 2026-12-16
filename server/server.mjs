@@ -184,8 +184,7 @@ export function createMatbod({ database = ':memory:', env = process.env, exchang
     `, storeId, userId, storeId);
   }
 
-  function moveStock(storeId, body, kind, work) {
-    const code = barcode(body.barcode);
+  function moveStock(storeId, body, kind, code, work) {
     const key = label(body.operationKey, 'operasjons-ID', 100);
     return transaction(() => {
       const completed = get(
@@ -589,8 +588,11 @@ export function createMatbod({ database = ':memory:', env = process.env, exchang
         );
         return { code: code.match(/.{5}/g).join('-') };
       }
-      case 'stock/add':
-        return moveStock(storeId, body, action, (code) => {
+      case 'stock/add': {
+        const code = body.barcode == null
+          ? `#manual:${digest(label(body.name, 'varenavn').normalize('NFC').toLowerCase().replace(/\s+/g, ' '))}`
+          : barcode(body.barcode);
+        return moveStock(storeId, body, action, code, () => {
           const expiresOn = expiry(body.expiresOn);
           const quantity = count(body.quantity, 1);
           let product = get('SELECT * FROM products WHERE store_id = ? AND barcode = ?', storeId, code);
@@ -607,8 +609,14 @@ export function createMatbod({ database = ':memory:', env = process.env, exchang
           run('DELETE FROM restock_checks WHERE product_id = ?', product.id);
           return { name: product.name, expiresOn, quantity };
         });
-      case 'stock/take':
-        return moveStock(storeId, body, action, (code) => {
+      }
+      case 'stock/take': {
+        const product = body.productId == null ? null : get(
+          'SELECT barcode FROM products WHERE store_id = ? AND id = ?', storeId, countId(body.productId),
+        );
+        if (body.productId != null && !product) throw new HttpError(404, 'Fant ikke varen.');
+        const code = product?.barcode ?? barcode(body.barcode);
+        return moveStock(storeId, body, action, code, () => {
           const batch = get(`
             SELECT b.id, b.expires_on AS expiresOn, b.quantity, p.name, p.id AS productId
             FROM batches b JOIN products p ON p.id = b.product_id
@@ -621,6 +629,7 @@ export function createMatbod({ database = ':memory:', env = process.env, exchang
           run('DELETE FROM restock_checks WHERE product_id = ?', batch.productId);
           return { name: batch.name, expiresOn: batch.expiresOn, quantity: 1 };
         });
+      }
       case 'minimum': {
         const minimum = count(body.minimum, 0);
         const productId = countId(body.id);

@@ -321,3 +321,32 @@ test('privacy page is public without exposing settings beyond its configured con
   assert.equal(await call('/privacy/'), page);
   assert.equal((await call('/auth/options')).privacyUrl, 'https://matbod.example.net/privacy');
 });
+
+test('manual items can be added without barcodes and taken out by product ID', async (t) => {
+  const call = await startTestServer(t);
+  const { token } = await call('/register', null, {
+    email: 'manual@example.net', password: 'manual-stock-password',
+  });
+  const { id } = await call('/stores', token, { name: 'Kjøkken' });
+  const prefix = '/stores/' + id;
+  const first = { name: 'Hjemmelaget suppe', operationKey: 'manual-1', quantity: 2,
+    minimum: 4, expiresOn: '2027-02-04' };
+  await call(prefix + '/stock/add', token, first);
+  await call(prefix + '/stock/add', token, first);
+  await call(prefix + '/stock/add', token, {
+    name: 'HJEMMELAGET   SUPPE', operationKey: 'manual-2', quantity: 1, expiresOn: '2027-01-04',
+  });
+  let snapshot = await call(prefix + '/snapshot', token);
+  assert.equal(snapshot.products.length, 1);
+  const product = snapshot.products[0];
+  assert.equal(product.quantity, 3);
+  assert.equal(snapshot.lowStock[0].quantity, 1);
+  const take = { productId: product.id, operationKey: 'manual-take' };
+  const result = await call(prefix + '/stock/take', token, take);
+  assert.equal(result.expiresOn, '2027-01-04');
+  assert.deepEqual(await call(prefix + '/stock/take', token, take), result);
+  snapshot = await call(prefix + '/snapshot', token);
+  assert.equal(snapshot.products[0].quantity, 2);
+  const other = await call('/stores', token, { name: 'Annen bod' });
+  await call('/stores/' + other.id + '/stock/take', token, take, 404);
+});

@@ -6,6 +6,15 @@ import 'package:matbod/main.dart';
 class _HomeApi extends MatbodApi {
   _HomeApi() : super(Uri.parse('https://matbod.example.org'));
 
+  final additions = <Json>[];
+
+  @override
+  Future<Json> post(String path, [Json body = const {}]) async {
+    expect(path, '/stores/1/stock/add');
+    additions.add(body);
+    return {'name': body['name'], 'quantity': body['quantity']};
+  }
+
   @override
   Future<Json> get(String path) async => switch (path) {
     '/stores' => {
@@ -57,6 +66,45 @@ void main() {
         0,
       );
     }
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('Legg inn offers a manual form that saves without a barcode', (
+    tester,
+  ) async {
+    final api = _HomeApi();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: HomePage(api: api, onLogout: ({bool revoke = true}) async {}),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Legg inn'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Registrer manuelt'));
+    await tester.pumpAndSettle();
+
+    final form = find.byType(AlertDialog);
+    expect(find.text('Strekkode (valgfritt)'), findsOneWidget);
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'Varenavn'),
+      'Hjemmelaget suppe',
+    );
+    await tester.enterText(find.widgetWithText(TextFormField, 'Antall'), '3');
+    await tester.tap(
+      find.descendant(of: form, matching: find.text('Legg inn')),
+    );
+    await tester.pumpAndSettle();
+
+    expect(api.additions.single, {
+      'operationKey': isA<String>(),
+      'name': 'Hjemmelaget suppe',
+      'quantity': 3,
+      'minimum': 0,
+      'expiresOn': null,
+    });
+    expect(form, findsNothing);
+    expect(find.text('La inn 3 × Hjemmelaget suppe.'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 }

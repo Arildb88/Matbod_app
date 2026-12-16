@@ -403,6 +403,8 @@ class _SignInPageState extends State<SignInPage> {
   );
 }
 
+enum _StockInput { camera, external, manual }
+
 class HomePage extends StatefulWidget {
   const HomePage({super.key, required this.api, required this.onLogout});
   final MatbodApi api;
@@ -598,7 +600,7 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> _scan(bool taking) async {
-    final source = await showModalBottomSheet<ScanSource>(
+    final source = await showModalBottomSheet<_StockInput>(
       context: context,
       showDragHandle: true,
       builder: (context) => SafeArea(
@@ -610,26 +612,44 @@ class _HomePageState extends State<HomePage> {
               ListTile(
                 leading: const Icon(Icons.camera_alt_outlined),
                 title: const Text('Telefonkamera'),
-                onTap: () => Navigator.pop(context, ScanSource.camera),
+                onTap: () => Navigator.pop(context, _StockInput.camera),
               ),
               ListTile(
                 leading: const Icon(Icons.barcode_reader),
                 title: const Text('Ekstern strekkodeskanner'),
                 subtitle: const Text('Bluetooth eller USB i tastaturmodus'),
-                onTap: () => Navigator.pop(context, ScanSource.external),
+                onTap: () => Navigator.pop(context, _StockInput.external),
               ),
+              if (!taking)
+                ListTile(
+                  leading: const Icon(Icons.edit_outlined),
+                  title: const Text('Registrer manuelt'),
+                  onTap: () => Navigator.pop(context, _StockInput.manual),
+                ),
             ],
           ),
         ),
       ),
     );
-    if (!mounted || source == null) return;
+    if (!mounted || source == null || _store == null) return;
     final path = _storePath;
+    if (source == _StockInput.manual) {
+      final message = await showDialog<String>(
+        context: context,
+        builder: (_) => _AddBatchDialog(
+          onSave: (details) => _moveStock(path, details, taking: false),
+        ),
+      );
+      if (mounted && message != null) _notify(message);
+      return;
+    }
     await Navigator.of(context).push<void>(
       MaterialPageRoute(
         builder: (_) => ScannerPage(
           taking: taking,
-          source: source,
+          source: source == _StockInput.camera
+              ? ScanSource.camera
+              : ScanSource.external,
           onScan: (context, barcode) =>
               _registerScan(context, path, barcode, taking),
         ),
@@ -643,10 +663,7 @@ class _HomePageState extends State<HomePage> {
     String barcode,
     bool taking,
   ) async {
-    final request = <String, dynamic>{
-      'barcode': barcode,
-      'operationKey': newOperationKey(),
-    };
+    final request = <String, dynamic>{'barcode': barcode};
     if (!taking) {
       var existing = _pantry.products
           .where((p) => p['barcode'] == barcode)
@@ -678,6 +695,16 @@ class _HomePageState extends State<HomePage> {
       if (details == null) return null;
       request.addAll(details);
     }
+    return _moveStock(path, request, taking: taking);
+  }
+
+  Future<String> _moveStock(
+    String path,
+    Json details, {
+    required bool taking,
+  }) async {
+    final request = {...details};
+    request['operationKey'] ??= newOperationKey();
     final route = '$path/stock/${taking ? 'take' : 'add'}';
     Json result;
     try {
@@ -687,7 +714,7 @@ class _HomePageState extends State<HomePage> {
       // Reuse the operation key if the first request reached the server.
       result = await widget.api.post(route, request);
     }
-    unawaited(_refresh());
+    if (mounted && _store != null && _storePath == path) unawaited(_refresh());
     final name = result['name'];
     final date = result['expiresOn'] as String?;
     final dateLabel = date == null ? '' : ', ${displayDate(date)}';
@@ -831,7 +858,9 @@ class _HomePageState extends State<HomePage> {
         const Card(
           child: ListTile(
             title: Text('Boden er tom'),
-            subtitle: Text('Velg «Legg inn» for å skanne den første varen.'),
+            subtitle: Text(
+              'Velg «Legg inn» for å registrere den første varen.',
+            ),
           ),
         ),
       for (final product in _pantry.products) _productCard(product),
@@ -867,6 +896,18 @@ class _HomePageState extends State<HomePage> {
               leading: const Icon(Icons.event_outlined),
               title: Text(displayDate(batch['expiresOn'] as String?)),
               trailing: Text('${batch['quantity']} stk'),
+            ),
+          if (quantity > 0)
+            ListTile(
+              leading: const Icon(Icons.remove_circle_outline),
+              title: const Text('Ta ut én'),
+              enabled: !_writing,
+              onTap: () => _write(() async {
+                final message = await _moveStock(_storePath, {
+                  'productId': product['id'],
+                }, taking: true);
+                if (mounted) _notify(message);
+              }),
             ),
           ListTile(
             leading: const Icon(Icons.tune),
@@ -1206,13 +1247,15 @@ class _TextDialogState extends State<_TextDialog> {
 
 class _AddBatchDialog extends StatefulWidget {
   const _AddBatchDialog({
-    required this.barcode,
-    required this.product,
+    this.barcode,
+    this.product,
     this.suggestedName,
+    this.onSave,
   });
-  final String barcode;
+  final String? barcode;
   final Json? product;
   final String? suggestedName;
+  final Future<String> Function(Json details)? onSave;
 
   @override
   State<_AddBatchDialog> createState() => _AddBatchDialogState();
@@ -1221,13 +1264,62 @@ class _AddBatchDialog extends StatefulWidget {
 class _AddBatchDialogState extends State<_AddBatchDialog> {
   final _form = GlobalKey<FormState>();
   late final _name = TextEditingController(text: widget.suggestedName);
+  final _barcode = TextEditingController();
   final _quantity = TextEditingController(text: '1');
   final _minimum = TextEditingController(text: '0');
   DateTime? _date;
+  bool _saving = false;
+  String? _error;
+  String? _operationKey;
+
+  bool get _manual => widget.onSave != null;
+
+  Future<void> _save() async {
+    if (_saving || !_form.currentState!.validate()) return;
+    final barcode = normalizeBarcode(_barcode.text);
+    final details = <String, dynamic>{
+      if (_manual && barcode.isNotEmpty) 'barcode': barcode,
+      'quantity': int.parse(_quantity.text),
+      'expiresOn': _date?.toIso8601String().split('T').first,
+      if (widget.product == null) ...{
+        'name': _name.text.trim(),
+        'minimum': int.parse(_minimum.text),
+      },
+    };
+    final save = widget.onSave;
+    if (save == null) {
+      Navigator.pop(context, details);
+      return;
+    }
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    try {
+      final message = await save({
+        ...details,
+        'operationKey': _operationKey ??= newOperationKey(),
+      });
+      if (mounted) Navigator.pop(context, message);
+    } on ApiError catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _error = error.message;
+        _saving = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _error = 'Kunne ikke lagre varen. Prøv igjen.';
+        _saving = false;
+      });
+    }
+  }
 
   @override
   void dispose() {
     _name.dispose();
+    _barcode.dispose();
     _quantity.dispose();
     _minimum.dispose();
     super.dispose();
@@ -1239,77 +1331,109 @@ class _AddBatchDialogState extends State<_AddBatchDialog> {
       initialDate: _date ?? DateTime.now(),
       firstDate: DateTime(2000),
       lastDate: DateTime(2100),
+      initialEntryMode: _manual
+          ? DatePickerEntryMode.input
+          : DatePickerEntryMode.calendar,
     );
-    if (mounted && result != null) setState(() => _date = result);
+    if (mounted && result != null) {
+      _operationKey = null;
+      setState(() => _date = result);
+    }
   }
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
-    title: Text(widget.product?['name'] as String? ?? 'Registrer ny vare'),
-    content: SingleChildScrollView(
-      child: Form(
-        key: _form,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Text('Strekkode ${widget.barcode}'),
-            const SizedBox(height: 12),
-            if (widget.product == null) ...[
-              _nameField(_name),
-              if (widget.suggestedName != null)
-                const Padding(
-                  padding: EdgeInsets.only(top: 6),
-                  child: Text('Navneforslag fra Open Food Facts'),
-                ),
+  Widget build(BuildContext context) => PopScope(
+    canPop: !_saving,
+    child: AlertDialog(
+      title: Text(widget.product?['name'] as String? ?? 'Registrer ny vare'),
+      content: SingleChildScrollView(
+        child: Form(
+          key: _form,
+          onChanged: () => _operationKey = null,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (_manual)
+                TextFormField(
+                  controller: _barcode,
+                  enabled: !_saving,
+                  decoration: const InputDecoration(
+                    labelText: 'Strekkode (valgfritt)',
+                  ),
+                  validator: (value) {
+                    final code = value?.trim() ?? '';
+                    if (code.isEmpty ||
+                        RegExp(r'^[0-9A-Za-z._-]{1,64}$').hasMatch(code)) {
+                      return null;
+                    }
+                    return 'Sjekk strekkoden.';
+                  },
+                )
+              else
+                Text('Strekkode ${widget.barcode}'),
+              const SizedBox(height: 12),
+              if (widget.product == null) ...[
+                _nameField(_name, autofocus: _manual, enabled: !_saving),
+                if (widget.suggestedName != null)
+                  const Padding(
+                    padding: EdgeInsets.only(top: 6),
+                    child: Text('Navneforslag fra Open Food Facts'),
+                  ),
 
+                const SizedBox(height: 12),
+              ],
+              _numberField(_quantity, 'Antall', minimum: 1, enabled: !_saving),
               const SizedBox(height: 12),
-            ],
-            _numberField(_quantity, 'Antall', minimum: 1),
-            const SizedBox(height: 12),
-            if (widget.product == null) ...[
-              _numberField(_minimum, 'Minimum på lager', minimum: 0),
-              const SizedBox(height: 12),
-            ],
-            OutlinedButton.icon(
-              onPressed: _pickDate,
-              icon: const Icon(Icons.event_outlined),
-              label: Text(
-                _date == null
-                    ? 'Velg utløpsdato'
-                    : displayDate(_date!.toIso8601String().split('T').first),
+              if (widget.product == null) ...[
+                _numberField(
+                  _minimum,
+                  'Minimum på lager',
+                  minimum: 0,
+                  enabled: !_saving,
+                ),
+                const SizedBox(height: 12),
+              ],
+              OutlinedButton.icon(
+                onPressed: _saving ? null : _pickDate,
+                icon: const Icon(Icons.event_outlined),
+                label: Text(
+                  _date == null
+                      ? 'Velg utløpsdato'
+                      : displayDate(_date!.toIso8601String().split('T').first),
+                ),
               ),
-            ),
-            if (_date != null)
-              TextButton(
-                onPressed: () => setState(() => _date = null),
-                child: const Text('Fjern dato'),
-              )
-            else
-              const Text('Dato er valgfri.'),
-          ],
+              if (_date != null)
+                TextButton(
+                  onPressed: _saving
+                      ? null
+                      : () => setState(() {
+                          _operationKey = null;
+                          _date = null;
+                        }),
+                  child: const Text('Fjern dato'),
+                )
+              else
+                const Text('Dato er valgfri.'),
+              if (_error case final String error)
+                Text(
+                  error,
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+            ],
+          ),
         ),
       ),
+      actions: [
+        TextButton(
+          onPressed: _saving ? null : () => Navigator.pop(context),
+          child: const Text('Avbryt'),
+        ),
+        FilledButton(
+          onPressed: _saving ? null : _save,
+          child: Text(_saving ? 'Lagrer …' : 'Legg inn'),
+        ),
+      ],
     ),
-    actions: [
-      TextButton(
-        onPressed: () => Navigator.pop(context),
-        child: const Text('Avbryt'),
-      ),
-      FilledButton(
-        onPressed: () {
-          if (!_form.currentState!.validate()) return;
-          Navigator.pop(context, <String, dynamic>{
-            'quantity': int.parse(_quantity.text),
-            'expiresOn': _date?.toIso8601String().split('T').first,
-            if (widget.product == null) ...{
-              'name': _name.text.trim(),
-              'minimum': int.parse(_minimum.text),
-            },
-          });
-        },
-        child: const Text('Legg inn'),
-      ),
-    ],
   );
 }
 
@@ -1366,25 +1490,31 @@ class _AddItemDialogState extends State<_AddItemDialog> {
   );
 }
 
-Widget _nameField(TextEditingController controller, {bool autofocus = false}) =>
-    TextFormField(
-      controller: controller,
-      autofocus: autofocus,
-      decoration: const InputDecoration(labelText: 'Varenavn'),
-      validator: (value) {
-        final name = value?.trim() ?? '';
-        return name.isEmpty || name.length > 100
-            ? 'Oppgi et navn på 1–100 tegn.'
-            : null;
-      },
-    );
+Widget _nameField(
+  TextEditingController controller, {
+  bool autofocus = false,
+  bool enabled = true,
+}) => TextFormField(
+  controller: controller,
+  autofocus: autofocus,
+  enabled: enabled,
+  decoration: const InputDecoration(labelText: 'Varenavn'),
+  validator: (value) {
+    final name = value?.trim() ?? '';
+    return name.isEmpty || name.length > 100
+        ? 'Oppgi et navn på 1–100 tegn.'
+        : null;
+  },
+);
 
 Widget _numberField(
   TextEditingController controller,
   String label, {
   required int minimum,
+  bool enabled = true,
 }) => TextFormField(
   controller: controller,
+  enabled: enabled,
   keyboardType: TextInputType.number,
   inputFormatters: [FilteringTextInputFormatter.digitsOnly],
   decoration: InputDecoration(labelText: label),
