@@ -975,19 +975,26 @@ class _HomePageState extends State<HomePage> {
           ],
         ),
         children: [
-          for (final batch in batches) _batchTile(batch, today),
           if (quantity > 0)
-            ListTile(
-              leading: const Icon(Icons.remove_circle_outline),
-              title: const Text('Ta ut én'),
-              enabled: !_writing,
-              onTap: () => _write(() async {
-                final message = await _moveStock(_storePath, {
-                  'productId': product['id'],
-                }, taking: true);
-                if (mounted) _notify(message);
-              }),
+            Padding(
+              padding: const EdgeInsetsDirectional.fromSTEB(16, 4, 16, 4),
+              child: Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: OutlinedButton.icon(
+                  icon: const Icon(Icons.remove, size: 18),
+                  label: const Text('Ta ut én'),
+                  onPressed: _writing
+                      ? null
+                      : () => _write(() async {
+                          final message = await _moveStock(_storePath, {
+                            'productId': product['id'],
+                          }, taking: true);
+                          if (mounted) _notify(message);
+                        }),
+                ),
+              ),
             ),
+          for (final batch in batches) _batchTile(batch, today),
           ListTile(
             leading: const Icon(Icons.tune),
             title: const Text('Minimum på lager'),
