@@ -5,6 +5,34 @@ import 'package:matbod/api.dart';
 import 'package:matbod/scanner.dart';
 
 void main() {
+  test('an off-centre barcode is located in the full camera frame', () {
+    final area = barcodeArea(const [
+      Offset(600, 100),
+      Offset(900, 200),
+    ], const Size(1000, 500));
+    expect(area, const Rect.fromLTRB(0.6, 0.2, 0.9, 0.4));
+    expect(area!.center.dx, closeTo(0.75, 0.001));
+    expect(area.center.dy, closeTo(0.30, 0.001));
+  });
+
+  test(
+    'a linear barcode with two endpoints still has a visible focus area',
+    () {
+      final area = barcodeArea(const [
+        Offset(100, 200),
+        Offset(300, 200),
+      ], const Size(1000, 500));
+      expect(area, isNotNull);
+      expect(area!.height, greaterThan(0));
+      expect(area.center.dy, closeTo(0.4, 0.001));
+      expect(
+        barcodeArea(const [Offset.zero, Offset.zero], const Size(100, 100)),
+        isNull,
+      );
+      expect(barcodeArea(const [Offset.zero, Offset(1, 1)], Size.zero), isNull);
+    },
+  );
+
   test('private LAN can use HTTP, public hosts require HTTPS', () {
     expect(
       MatbodApi.parseAddress('http://192.168.0.10:8080/').toString(),

@@ -5,6 +5,8 @@ import 'package:flutter/services.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 
 import 'api.dart';
+import 'scanner_focus.dart'
+    if (dart.library.js_interop) 'scanner_focus_web.dart';
 
 enum ScanSource { camera, external }
 
@@ -38,12 +40,20 @@ class _ScannerPageState extends State<ScannerPage> {
   DateTime? _lastKey;
   String? _message;
   bool _isError = false;
+  Rect? _barcodeArea;
+  Size _barcodeFrame = Size.zero;
+  Offset? _lastFocusPoint;
+  final _focusClock = Stopwatch()..start();
+  Duration? _lastFocusTime;
 
   @override
   void initState() {
     super.initState();
     _camera = widget.source == ScanSource.camera
-        ? MobileScannerController(detectionSpeed: DetectionSpeed.normal)
+        ? MobileScannerController(
+            detectionSpeed: DetectionSpeed.normal,
+            autoZoom: true,
+          )
         : null;
   }
 
@@ -152,14 +162,49 @@ class _ScannerPageState extends State<ScannerPage> {
 
   void _detect(BarcodeCapture capture) {
     if (!_cameraReady || _handling || _editing) return;
+    Rect? candidateArea;
     for (final barcode in capture.barcodes) {
+      final area = barcodeArea(barcode.corners, capture.size);
       final raw = barcode.rawValue;
       if (raw != null &&
           RegExp(r'^[0-9A-Za-z._-]{1,64}$').hasMatch(raw.trim())) {
-        setState(() => _cameraReady = false);
+        if (area != null) _focusOn(area.center);
+        setState(() {
+          _barcodeArea = area;
+          _barcodeFrame = capture.size;
+          _cameraReady = false;
+        });
         _enqueue(raw);
-        break;
+        return;
       }
+      candidateArea ??= area;
+    }
+    if (candidateArea != null) _focusOn(candidateArea.center);
+  }
+
+  void _focusOn(Offset point) {
+    final camera = _camera;
+    if (camera == null) return;
+    final now = _focusClock.elapsed;
+    final previousTime = _lastFocusTime;
+    final previousPoint = _lastFocusPoint;
+    if (previousTime != null &&
+        previousPoint != null &&
+        (now - previousTime < const Duration(milliseconds: 700) ||
+            ((point - previousPoint).distance < 0.07 &&
+                now - previousTime < const Duration(seconds: 2)))) {
+      return;
+    }
+    _lastFocusTime = now;
+    _lastFocusPoint = point;
+    unawaited(_applyFocus(camera, point));
+  }
+
+  Future<void> _applyFocus(MobileScannerController camera, Offset point) async {
+    try {
+      await focusBarcode(camera, point);
+    } catch (_) {
+      // Camera focus is optional. Keep scanning on fixed-focus devices.
     }
   }
 
@@ -202,6 +247,47 @@ class _ScannerPageState extends State<ScannerPage> {
                       child: MobileScanner(
                         controller: camera,
                         onDetect: _detect,
+                        fit: BoxFit.contain,
+                        overlayBuilder: (context, constraints) {
+                          final area = _barcodeArea;
+                          final image = _barcodeFrame;
+                          if (area == null || image.isEmpty) {
+                            return const SizedBox.shrink();
+                          }
+                          final fitted = applyBoxFit(
+                            BoxFit.contain,
+                            image,
+                            constraints.biggest,
+                          );
+                          final preview = Alignment.center.inscribe(
+                            fitted.destination,
+                            Offset.zero & constraints.biggest,
+                          );
+                          final highlight = Rect.fromLTRB(
+                            preview.left + area.left * preview.width,
+                            preview.top + area.top * preview.height,
+                            preview.left + area.right * preview.width,
+                            preview.top + area.bottom * preview.height,
+                          ).inflate(5).intersect(preview);
+                          return Stack(
+                            children: [
+                              Positioned.fromRect(
+                                rect: highlight,
+                                child: IgnorePointer(
+                                  child: DecoratedBox(
+                                    decoration: BoxDecoration(
+                                      border: Border.all(
+                                        color: const Color(0xFF56E5A5),
+                                        width: 3,
+                                      ),
+                                      borderRadius: BorderRadius.circular(8),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          );
+                        },
                         errorBuilder: (context, error) => ColoredBox(
                           color: colors.surfaceContainerHighest,
                           child: const Center(
@@ -264,6 +350,11 @@ class _ScannerPageState extends State<ScannerPage> {
                     ),
                   ),
                 ],
+                if (camera != null && _cameraReady && !_handling)
+                  const Padding(
+                    padding: EdgeInsets.only(top: 12),
+                    child: Text('Leter etter strekkode i kamerabildet …'),
+                  ),
                 const SizedBox(height: 16),
                 Text(
                   widget.taking
@@ -293,7 +384,12 @@ class _ScannerPageState extends State<ScannerPage> {
                     onPressed: _handling
                         ? null
                         : () {
-                            setState(() => _cameraReady = true);
+                            _lastFocusTime = null;
+                            _lastFocusPoint = null;
+                            setState(() {
+                              _barcodeArea = null;
+                              _cameraReady = true;
+                            });
                           },
                     icon: const Icon(Icons.qr_code_scanner),
                     label: const Text('Skann neste'),
@@ -310,6 +406,27 @@ class _ScannerPageState extends State<ScannerPage> {
       ),
     );
   }
+}
+
+// The decoder supplies corners in the same pixel space as the captured frame.
+Rect? barcodeArea(List<Offset> corners, Size frame) {
+  if (frame.isEmpty || !frame.isFinite || corners.length < 2) return null;
+  if (corners.any((point) => !point.isFinite)) return null;
+  var bounds = corners
+      .map(
+        (point) => Rect.fromLTWH(
+          point.dx / frame.width,
+          point.dy / frame.height,
+          0,
+          0,
+        ),
+      )
+      .reduce((first, second) => first.expandToInclude(second));
+  // Some linear barcode decoders return two endpoints on a single line.
+  if (bounds.width == 0 && bounds.height == 0) return null;
+  if (bounds.isEmpty) bounds = bounds.inflate(0.02);
+  final visible = bounds.intersect(const Rect.fromLTWH(0, 0, 1, 1));
+  return visible.isEmpty ? null : visible;
 }
 
 class _ManualBarcode extends StatefulWidget {
