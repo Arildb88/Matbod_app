@@ -132,6 +132,11 @@ export function createMatbod({ database = ':memory:', env = process.env, exchang
       barcode TEXT NOT NULL, name TEXT NOT NULL, minimum INTEGER NOT NULL DEFAULT 0,
       UNIQUE (store_id, barcode)
     );
+    CREATE TABLE IF NOT EXISTS product_id_sequence (
+      singleton INTEGER PRIMARY KEY CHECK(singleton = 1), last_id INTEGER NOT NULL
+    );
+    INSERT OR IGNORE INTO product_id_sequence (singleton, last_id)
+      SELECT 1, COALESCE(MAX(id), 0) FROM products;
     CREATE TABLE IF NOT EXISTS batches (
       id INTEGER PRIMARY KEY, product_id INTEGER NOT NULL REFERENCES products(id),
       expires_on TEXT, quantity INTEGER NOT NULL CHECK(quantity > 0)
@@ -701,7 +706,7 @@ export function createMatbod({ database = ':memory:', env = process.env, exchang
       });
     }
 
-    const match = /^\/stores\/(\d+)\/(snapshot|invite|invite\/email|leave|members|members\/remove|product-lookup|product-images\/(?:catalog|upload|report)|stock\/(?:add|take|ignore-expiry)|minimum|restock|lists|items|items\/\d+)$/.exec(path);
+    const match = /^\/stores\/(\d+)\/(snapshot|invite|invite\/email|leave|members|members\/remove|product-lookup|product-images\/(?:catalog|upload|report)|stock\/(?:add|take|delete|ignore-expiry)|minimum|restock|lists|items|items\/\d+)$/.exec(path);
     if (!match) throw new HttpError(404, 'Fant ikke siden.');
     const storeId = Number(match[1]);
     const action = match[2];
@@ -822,10 +827,9 @@ export function createMatbod({ database = ':memory:', env = process.env, exchang
           if (!product) {
             const name = label(body.name, 'varenavn');
             const minimum = count(body.minimum ?? 0, 0);
-            const id = run(
-              'INSERT INTO products (store_id, barcode, name, minimum) VALUES (?, ?, ?, ?)',
-              storeId, code, name, minimum,
-            ).lastInsertRowid;
+            const { id } = get('UPDATE product_id_sequence SET last_id = last_id + 1 WHERE singleton = 1 RETURNING last_id AS id');
+            run('INSERT INTO products (id, store_id, barcode, name, minimum) VALUES (?, ?, ?, ?, ?)',
+              id, storeId, code, name, minimum);
             product = { id, name };
           }
           run(
@@ -866,6 +870,27 @@ export function createMatbod({ database = ':memory:', env = process.env, exchang
         `, Number(body.ignoreExpiry), countId(body.batchId), storeId);
         if (!result.changes) throw new HttpError(404, 'Fant ikke varepartiet.');
         return {};
+      }
+      case 'stock/delete': {
+        const productId = countId(body.productId);
+        if (!Number.isSafeInteger(body.quantity) || body.quantity < 0) {
+          throw new HttpError(400, 'Ugyldig beholdning.');
+        }
+        return moveStock(storeId, body, action, String(productId), () => {
+          const product = get(`
+            SELECT p.name, COALESCE(SUM(b.quantity), 0) AS quantity
+            FROM products p LEFT JOIN batches b ON b.product_id = p.id
+            WHERE p.id = ? AND p.store_id = ? GROUP BY p.id
+          `, productId, storeId);
+          if (!product) throw new HttpError(404, 'Fant ikke varen.');
+          if (product.quantity !== body.quantity) {
+            throw new HttpError(409, 'Beholdningen har endret seg. Se over varen før du sletter.');
+          }
+          run('DELETE FROM restock_checks WHERE product_id = ?', productId);
+          run('DELETE FROM batches WHERE product_id = ?', productId);
+          run('DELETE FROM products WHERE id = ?', productId);
+          return product;
+        });
       }
       case 'minimum': {
         const minimum = count(body.minimum, 0);

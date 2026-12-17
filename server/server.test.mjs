@@ -628,3 +628,38 @@ test('manual items can be added without barcodes and taken out by product ID', a
   assert.equal(otherSnapshot.lowStock[0].quantity, 1);
   assert.deepEqual((await call(prefix + '/snapshot', token)).products.map((item) => item.name), ['Hjemmelaget suppe']);
 });
+
+test('deleting a stocked product clears its batches and restock entry without deleting manual list items', async (t) => {
+  const call = await startTestServer(t);
+  const { token } = await call('/register', null, { email: 'stock@example.net', password: 'stock-password' });
+  const { id } = await call('/stores', token, { name: 'Matbod' });
+  const prefix = '/stores/' + id;
+  const snapshot = () => call(prefix + '/snapshot', token);
+  const barcode = '4006381333931';
+  const add = (operationKey, expiresOn) => call(prefix + '/stock/add', token, {
+    barcode, name: 'Kaffe', quantity: 2, minimum: 6, operationKey, expiresOn,
+  });
+  await add('first', '2027-01-01');
+  await add('second', '2027-02-01');
+  const before = await snapshot();
+  const productId = before.products[0].id;
+  await call(prefix + '/restock', token, { id: productId, quantity: 2, checked: true });
+  await call(prefix + '/items', token, { listId: before.lists[0].id, name: 'Melk', quantity: 1 });
+  const request = { productId, quantity: 4, operationKey: 'delete-this' };
+  const other = await call('/stores', token, { name: 'Annen bod' });
+  await call('/stores/' + other.id + '/stock/delete', token, request, 404);
+  await call(prefix + '/stock/delete', token, { ...request, quantity: 3 }, 409);
+  assert.equal((await snapshot()).products[0].quantity, 4);
+  assert.deepEqual(await call(prefix + '/stock/delete', token, request), { name: 'Kaffe', quantity: 4 });
+  const after = await snapshot();
+  assert.deepEqual(after.products, []);
+  assert.deepEqual(after.batches, []);
+  assert.deepEqual(after.lowStock, []);
+  assert.equal(after.items[0].name, 'Melk');
+
+  await add('new-stock', null);
+  const replacement = (await snapshot()).products[0];
+  assert.ok(replacement.id > productId);
+  await call(prefix + '/stock/delete', token, request);
+  assert.equal((await snapshot()).products[0].quantity, 2);
+});

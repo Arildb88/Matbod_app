@@ -1128,6 +1128,59 @@ class _HomePageState extends State<HomePage> {
     });
   }
 
+  Future<void> _deleteProduct(Json product) async {
+    final path = _storePath;
+    final quantity = product['quantity'] as int;
+    final name = product['name'] as String;
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('Slette $name?'),
+        content: Text(
+          quantity > 0
+              ? 'Alle $quantity stk fjernes fra boden sammen med en eventuell automatisk oppføring på handlelisten.'
+              : 'Varen fjernes fra boden og fra den automatiske handlelisten.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Avbryt'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(context).colorScheme.error,
+              foregroundColor: Theme.of(context).colorScheme.onError,
+            ),
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Slett vare'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || confirm != true) return;
+    await _write(() async {
+      final request = {
+        'productId': product['id'],
+        'quantity': quantity,
+        'operationKey': newOperationKey(),
+      };
+      final route = '$path/stock/delete';
+      try {
+        await widget.api.post(route, request);
+      } on ApiError catch (error) {
+        if (error.status != null) {
+          if (mounted && _store != null && _storePath == path) await _refresh();
+          rethrow;
+        }
+        await widget.api.post(route, request);
+      }
+      if (mounted && _store != null && _storePath == path) {
+        await _refresh();
+        _notify('$name ble slettet fra boden.');
+      }
+    });
+  }
+
   Future<void> _editExpiryWarning() async {
     final value = await _ask(
       'Datovarsler',
@@ -1516,25 +1569,38 @@ class _HomePageState extends State<HomePage> {
               onTap: _writing ? null : () => _addProductImage(productId),
             ),
           ],
-          if (quantity > 0)
-            Padding(
-              padding: const EdgeInsetsDirectional.fromSTEB(16, 4, 16, 4),
-              child: Align(
-                alignment: AlignmentDirectional.centerStart,
-                child: OutlinedButton.icon(
-                  icon: const Icon(Icons.remove, size: 18),
-                  label: const Text('Ta ut én'),
-                  onPressed: _writing
-                      ? null
-                      : () => _write(() async {
-                          final message = await _moveStock(_storePath, {
-                            'productId': product['id'],
-                          }, taking: true);
-                          if (mounted) _notify(message);
-                        }),
-                ),
+          Padding(
+            padding: const EdgeInsetsDirectional.fromSTEB(16, 4, 16, 4),
+            child: Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: Wrap(
+                spacing: 8,
+                children: [
+                  if (quantity > 0)
+                    OutlinedButton.icon(
+                      icon: const Icon(Icons.remove, size: 18),
+                      label: const Text('Ta ut én'),
+                      onPressed: _writing
+                          ? null
+                          : () => _write(() async {
+                              final message = await _moveStock(_storePath, {
+                                'productId': product['id'],
+                              }, taking: true);
+                              if (mounted) _notify(message);
+                            }),
+                    ),
+                  OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: Theme.of(context).colorScheme.error,
+                    ),
+                    icon: const Icon(Icons.delete_outline, size: 18),
+                    label: const Text('Slett vare'),
+                    onPressed: _writing ? null : () => _deleteProduct(product),
+                  ),
+                ],
               ),
             ),
+          ),
           for (final batch in batches) _batchTile(batch, today),
           ListTile(
             leading: const Icon(Icons.tune),
