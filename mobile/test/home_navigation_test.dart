@@ -70,6 +70,48 @@ class _HomeApi extends MatbodApi {
 void main() {
   setUp(() => FlutterSecureStorage.setMockInitialValues({}));
 
+  testWidgets('empty products appear only when needed on the automatic list', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(800, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final api = _HomeApi();
+    final low = {
+      'id': 2,
+      'name': 'Kaffe',
+      'quantity': 0,
+      'minimum': 2,
+      'restockChecked': 1,
+    };
+    api.products.addAll([
+      {'id': 1, 'name': 'Appelsin', 'quantity': 0, 'minimum': 0},
+      low,
+      {'id': 3, 'name': 'Melk', 'quantity': 2, 'minimum': 0},
+    ]);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: HomePage(api: api, onLogout: ({bool revoke = true}) async {}),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final heading = find.text('Utsolgt · automatisk på handlelisten');
+    expect(find.text('Appelsin'), findsNothing);
+    expect(find.text('Melk'), findsOneWidget);
+    expect(find.text('Kaffe'), findsOneWidget);
+    expect(find.text('Krysset av i handlelisten'), findsOneWidget);
+    expect(
+      tester.getTopLeft(find.text('Kaffe')).dy,
+      greaterThan(tester.getTopLeft(heading).dy),
+    );
+
+    low['quantity'] = 2;
+    await tester.tap(find.byTooltip('Oppdater'));
+    await tester.pumpAndSettle();
+    expect(heading, findsNothing);
+    expect(find.text('Kaffe'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('inventory search matches name and barcode prefixes', (
     tester,
   ) async {

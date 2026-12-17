@@ -1190,6 +1190,9 @@ class _HomePageState extends State<HomePage> {
 
   Widget _inventory() {
     final stocks = _pantry.products.where((p) => p['quantity'] != 0).length;
+    final visibleProducts = _pantry.products
+        .where((p) => p['quantity'] != 0 || (p['minimum'] as int) > 0)
+        .toList();
     final query = _productSearch.text.trim().toLowerCase();
     final now = DateTime.now();
     final today = DateTime.utc(now.year, now.month, now.day);
@@ -1201,7 +1204,8 @@ class _HomePageState extends State<HomePage> {
     }
     final urgent = <Widget>[];
     final other = <Widget>[];
-    for (final product in _pantry.products) {
+    final outOfStock = <Widget>[];
+    for (final product in visibleProducts) {
       final name = (product['name'] as String).toLowerCase();
       final barcode = (product['barcode'] as String? ?? '').toLowerCase();
       if (!name.startsWith(query) && !_matchesBarcode(barcode, query)) {
@@ -1220,9 +1224,21 @@ class _HomePageState extends State<HomePage> {
               return status != null && status != warning;
             }).firstOrNull
           : null;
-      (warning != null ? urgent : other).add(
-        _productCard(product, batches, today, firstDate, warning, nextDate),
+      final card = _productCard(
+        product,
+        batches,
+        today,
+        firstDate,
+        warning,
+        nextDate,
       );
+      if (product['quantity'] == 0) {
+        outOfStock.add(card);
+      } else if (warning != null) {
+        urgent.add(card);
+      } else {
+        other.add(card);
+      }
     }
     return _content([
       Card(
@@ -1307,19 +1323,25 @@ class _HomePageState extends State<HomePage> {
         ),
       ),
       const SizedBox(height: 8),
-      if (_pantry.products.isEmpty)
+      if (visibleProducts.isEmpty)
         const Card(
           child: ListTile(
             title: Text('Boden er tom'),
-            subtitle: Text(
-              'Velg «Legg inn» for å registrere den første varen.',
-            ),
+            subtitle: Text('Velg «Legg inn» for å fylle på boden.'),
           ),
         )
-      else if (urgent.isEmpty && other.isEmpty)
+      else if (urgent.isEmpty && other.isEmpty && outOfStock.isEmpty)
         const ListTile(title: Text('Ingen varer matcher søket.')),
       ...urgent,
       ...other,
+      if (outOfStock.isNotEmpty) ...[
+        const SizedBox(height: 16),
+        Text(
+          'Utsolgt · automatisk på handlelisten',
+          style: Theme.of(context).textTheme.titleMedium,
+        ),
+        ...outOfStock,
+      ],
     ]);
   }
 
@@ -1447,6 +1469,8 @@ class _HomePageState extends State<HomePage> {
                   ? '$quantity stk · under minimum ($minimum)'
                   : '$quantity stk',
             ),
+            if (quantity == 0 && product['restockChecked'] == 1)
+              const Text('Krysset av i handlelisten'),
             if (firstDate != null) _dateLabel(firstDate, warning),
             if (nextDate != null)
               _dateLabel(
