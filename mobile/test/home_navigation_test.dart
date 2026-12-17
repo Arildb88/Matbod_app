@@ -1,4 +1,5 @@
 import 'package:flutter/services.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:matbod/api.dart';
@@ -66,6 +67,8 @@ class _HomeApi extends MatbodApi {
 }
 
 void main() {
+  setUp(() => FlutterSecureStorage.setMockInitialValues({}));
+
   testWidgets('inventory search matches name and barcode prefixes', (
     tester,
   ) async {
@@ -100,6 +103,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     final search = find.byKey(const ValueKey('product-search'));
+    expect(find.byTooltip('Søk med kamera'), findsOneWidget);
     await tester.enterText(search, 'a');
     await tester.pump();
     expect(find.text('Appelsin'), findsOneWidget);
@@ -120,85 +124,123 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets(
-    'scanning from Bod asks before changing stock and hides take at zero',
-    (tester) async {
-      const barcode = '4006381333931';
-      final api = _HomeApi();
-      api.products.add({
-        'id': 1,
-        'name': 'Melk',
-        'quantity': 1,
-        'minimum': 0,
-        'barcode': barcode,
-      });
-      await tester.pumpWidget(
-        MaterialApp(
-          home: HomePage(api: api, onLogout: ({bool revoke = true}) async {}),
+  testWidgets('background scans require opt-in and ask before changing stock', (
+    tester,
+  ) async {
+    const barcode = '4006381333931';
+    final api = _HomeApi();
+    api.products.add({
+      'id': 1,
+      'name': 'Melk',
+      'quantity': 1,
+      'minimum': 0,
+      'barcode': barcode,
+    });
+    await tester.pumpWidget(
+      MaterialApp(
+        home: HomePage(api: api, onLogout: ({bool revoke = true}) async {}),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Skann vare'), findsNothing);
+    final dialog = find.byType(AlertDialog);
+    final take = find.descendant(of: dialog, matching: find.text('Ta ut én'));
+    final add = find.descendant(of: dialog, matching: find.text('Legg inn'));
+
+    Future<void> scan({bool withSuffix = true}) async {
+      const digits = [
+        LogicalKeyboardKey.digit0,
+        LogicalKeyboardKey.digit1,
+        LogicalKeyboardKey.digit2,
+        LogicalKeyboardKey.digit3,
+        LogicalKeyboardKey.digit4,
+        LogicalKeyboardKey.digit5,
+        LogicalKeyboardKey.digit6,
+        LogicalKeyboardKey.digit7,
+        LogicalKeyboardKey.digit8,
+        LogicalKeyboardKey.digit9,
+      ];
+      for (final char in barcode.split('')) {
+        final key = digits[int.parse(char)];
+        await tester.sendKeyDownEvent(key, character: char);
+        await tester.sendKeyUpEvent(key);
+      }
+      if (withSuffix) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      } else {
+        await tester.pump(const Duration(milliseconds: 450));
+      }
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> openSettings() async {
+      await tester.tap(
+        find.descendant(
+          of: find.byType(NavigationBar),
+          matching: find.text('Husstand'),
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('Skann vare'), findsNothing);
-      final dialog = find.byType(AlertDialog);
-      final take = find.descendant(of: dialog, matching: find.text('Ta ut én'));
-      final add = find.descendant(of: dialog, matching: find.text('Legg inn'));
-
-      Future<void> scan({bool withSuffix = true}) async {
-        const digits = [
-          LogicalKeyboardKey.digit0,
-          LogicalKeyboardKey.digit1,
-          LogicalKeyboardKey.digit2,
-          LogicalKeyboardKey.digit3,
-          LogicalKeyboardKey.digit4,
-          LogicalKeyboardKey.digit5,
-          LogicalKeyboardKey.digit6,
-          LogicalKeyboardKey.digit7,
-          LogicalKeyboardKey.digit8,
-          LogicalKeyboardKey.digit9,
-        ];
-        for (final char in barcode.split('')) {
-          final key = digits[int.parse(char)];
-          await tester.sendKeyDownEvent(key, character: char);
-          await tester.sendKeyUpEvent(key);
-        }
-        if (withSuffix) {
-          await tester.sendKeyEvent(LogicalKeyboardKey.enter);
-        } else {
-          await tester.pump(const Duration(milliseconds: 450));
-        }
+      if (find.text('Ekstern strekkodeskanner').evaluate().isEmpty) {
+        await tester.tap(find.text('Innstillinger'));
         await tester.pumpAndSettle();
       }
+    }
 
-      await tester.tap(find.byKey(const ValueKey('product-search')));
+    Future<void> openBod() async {
+      await tester.tap(find.widgetWithText(TextButton, 'Matbod'));
       await tester.pumpAndSettle();
-      await scan(withSuffix: false);
-      expect(dialog, findsNothing);
-      FocusManager.instance.primaryFocus?.unfocus();
-      await tester.pumpAndSettle();
+    }
 
-      await scan(withSuffix: false);
-      expect(take, findsOneWidget);
-      expect(add, findsOneWidget);
-      expect(api.withdrawals, isEmpty);
-      expect(api.additions, isEmpty);
-      await tester.tap(take);
-      await tester.pumpAndSettle();
-      expect(api.withdrawals.single['barcode'], barcode);
+    await scan();
+    expect(dialog, findsNothing);
+    await openSettings();
+    final scannerSwitch = find.widgetWithText(
+      SwitchListTile,
+      'Ekstern strekkodeskanner',
+    );
+    expect(tester.widget<SwitchListTile>(scannerSwitch).value, isFalse);
+    await tester.tap(scannerSwitch);
+    await tester.pumpAndSettle();
+    expect(tester.widget<SwitchListTile>(scannerSwitch).value, isTrue);
+    await openBod();
 
-      await scan();
-      expect(take, findsNothing);
-      expect(add, findsOneWidget);
-      await tester.tap(add);
-      await tester.pumpAndSettle();
-      expect(find.widgetWithText(TextFormField, 'Antall'), findsOneWidget);
-      expect(find.text('Velg utløpsdato'), findsOneWidget);
-      await tester.tap(add);
-      await tester.pumpAndSettle();
-      expect(api.additions.single['barcode'], barcode);
-      expect(api.additions.single['quantity'], 1);
-      await tester.pumpWidget(const SizedBox.shrink());
-    },
-  );
+    await tester.tap(find.byKey(const ValueKey('product-search')));
+    await tester.pumpAndSettle();
+    await scan(withSuffix: false);
+    expect(dialog, findsNothing);
+    FocusManager.instance.primaryFocus?.unfocus();
+    await tester.pumpAndSettle();
+
+    await scan(withSuffix: false);
+    expect(take, findsOneWidget);
+    expect(add, findsOneWidget);
+    expect(api.withdrawals, isEmpty);
+    expect(api.additions, isEmpty);
+    await tester.tap(take);
+    await tester.pumpAndSettle();
+    expect(api.withdrawals.single['barcode'], barcode);
+
+    await scan();
+    expect(take, findsNothing);
+    expect(add, findsOneWidget);
+    await tester.tap(add);
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(TextFormField, 'Antall'), findsOneWidget);
+    expect(find.text('Velg utløpsdato'), findsOneWidget);
+    await tester.tap(add);
+    await tester.pumpAndSettle();
+    expect(api.additions.single['barcode'], barcode);
+    expect(api.additions.single['quantity'], 1);
+    await openSettings();
+    await tester.tap(scannerSwitch);
+    await tester.pumpAndSettle();
+    expect(tester.widget<SwitchListTile>(scannerSwitch).value, isFalse);
+    await openBod();
+    await scan();
+    expect(dialog, findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 
   testWidgets('the Matbod title opens Bod from both other tabs', (
     tester,
@@ -322,6 +364,8 @@ void main() {
     );
     await tester.pumpAndSettle();
     await tester.tap(find.text('Innstillinger'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Datovarsler'));
     await tester.pumpAndSettle();
     await tester.enterText(
       find.widgetWithText(TextField, 'Dager før utløpsdato'),

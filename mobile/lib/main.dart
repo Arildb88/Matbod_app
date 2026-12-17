@@ -18,6 +18,7 @@ void main() => runApp(const MatbodApp());
 const _pine = Color(0xFF245542);
 const _canvas = Color(0xFFF6F5EE);
 const _storage = FlutterSecureStorage();
+const _externalScannerKey = 'external_scanner_enabled';
 const _defaultServer = String.fromEnvironment('MATBOD_API_URL');
 
 class MatbodApp extends StatefulWidget {
@@ -455,13 +456,15 @@ class _HomePageState extends State<HomePage> {
   int _expiryWarningDays = _defaultExpiryWarningDays;
   int _refreshVersion = 0;
   bool _polling = false;
+  bool _externalScanner = false;
+  bool _scannerPreferenceReady = false;
 
   String get _storePath => '/stores/${_store!['id']}';
 
   @override
   void initState() {
     super.initState();
-    FocusManager.instance.addEarlyKeyEventHandler(_handleBarcodeKey);
+    unawaited(_restoreScannerPreference());
     unawaited(_loadStores());
     _poll = Timer.periodic(const Duration(seconds: 4), (_) {
       if (_store != null && !_loading && !_writing && !_polling) {
@@ -473,16 +476,43 @@ class _HomePageState extends State<HomePage> {
 
   @override
   void dispose() {
-    FocusManager.instance.removeEarlyKeyEventHandler(_handleBarcodeKey);
-    _barcodeInput.clear();
+    if (_externalScanner) _setScannerListening(false);
     _poll?.cancel();
     _productSearch.dispose();
     super.dispose();
   }
 
+  Future<void> _restoreScannerPreference() async {
+    var enabled = false;
+    try {
+      enabled = await _storage.read(key: _externalScannerKey) == 'true';
+    } on Exception {
+      // The camera remains available if device preferences cannot be read.
+    }
+    if (!mounted) return;
+    if (enabled) _setScannerListening(true);
+    setState(() => _scannerPreferenceReady = true);
+  }
+
+  void _setScannerListening(bool enabled) {
+    _externalScanner = enabled;
+    if (enabled) {
+      FocusManager.instance.addEarlyKeyEventHandler(_handleBarcodeKey);
+    } else {
+      FocusManager.instance.removeEarlyKeyEventHandler(_handleBarcodeKey);
+      _barcodeInput.clear();
+    }
+  }
+
+  Future<void> _changeScannerPreference(bool enabled) => _write(() async {
+    await _storage.write(key: _externalScannerKey, value: enabled.toString());
+    if (mounted) setState(() => _setScannerListening(enabled));
+  });
+
   bool get _canReceiveBarcode {
     final lifecycle = WidgetsBinding.instance.lifecycleState;
     if (!mounted ||
+        !_externalScanner ||
         _store == null ||
         _loading ||
         _writing ||
@@ -778,6 +808,24 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
+  Future<void> _scanForSearch() async {
+    FocusManager.instance.primaryFocus?.unfocus();
+    final barcode = await Navigator.of(context).push<String>(
+      MaterialPageRoute(
+        builder: (_) => ScannerPage(
+          mode: ScanMode.search,
+          source: ScanSource.camera,
+          onScan: (context, barcode) async {
+            Navigator.pop(context, barcode);
+            return 'Strekkode lest.';
+          },
+        ),
+      ),
+    );
+    if (!mounted || barcode == null) return;
+    setState(() => _productSearch.text = barcode);
+  }
+
   Future<String?> _addScanned(
     BuildContext context,
     String path,
@@ -1029,15 +1077,24 @@ class _HomePageState extends State<HomePage> {
         textInputAction: TextInputAction.search,
         onChanged: (_) => setState(() {}),
         decoration: InputDecoration(
-          labelText: 'Søk etter varenavn eller strekkode',
+          labelText: 'Varenavn eller strekkode',
           prefixIcon: const Icon(Icons.search),
-          suffixIcon: _productSearch.text.isEmpty
-              ? null
-              : IconButton(
+          suffixIcon: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (_productSearch.text.isNotEmpty)
+                IconButton(
                   onPressed: () => setState(_productSearch.clear),
                   tooltip: 'Tøm søk',
                   icon: const Icon(Icons.clear),
                 ),
+              IconButton(
+                onPressed: _scanForSearch,
+                tooltip: 'Søk med kamera',
+                icon: const Icon(Icons.camera_alt_outlined),
+              ),
+            ],
+          ),
         ),
       ),
       const SizedBox(height: 8),
@@ -1363,16 +1420,29 @@ class _HomePageState extends State<HomePage> {
         onTap: _openProfile,
       ),
     if (_email.isNotEmpty)
-      ListTile(
+      ExpansionTile(
         leading: const Icon(Icons.tune),
         title: const Text('Innstillinger'),
-        subtitle: Text(
-          _expiryWarningDays == 0
-              ? 'Datovarsler på utløpsdagen'
-              : 'Datovarsler · $_expiryWarningDays dager før',
-        ),
-        trailing: const Icon(Icons.chevron_right),
-        onTap: _writing ? null : _editExpiryWarning,
+        children: [
+          ListTile(
+            title: const Text('Datovarsler'),
+            subtitle: Text(
+              _expiryWarningDays == 0
+                  ? 'På utløpsdagen'
+                  : '$_expiryWarningDays dager før utløpsdato',
+            ),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: _writing ? null : _editExpiryWarning,
+          ),
+          SwitchListTile(
+            title: const Text('Ekstern strekkodeskanner'),
+            subtitle: const Text('Lytt automatisk på denne enheten'),
+            value: _externalScanner,
+            onChanged: _writing || !_scannerPreferenceReady
+                ? null
+                : _changeScannerPreference,
+          ),
+        ],
       ),
     for (final store in _stores)
       Card(
