@@ -16,6 +16,7 @@ class _HomeApi extends MatbodApi {
 
   @override
   Future<Json> post(String path, [Json body = const {}]) async {
+    if (path == '/stores/1/product-images/catalog') return {};
     if (path == '/profile/expiry-warning') {
       expiryWarningDays = body['days'] as int;
       return {'expiryWarningDays': expiryWarningDays};

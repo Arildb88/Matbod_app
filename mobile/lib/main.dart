@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
@@ -11,6 +12,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'api.dart';
 import 'household.dart';
 import 'profile.dart';
+import 'product_images.dart';
 import 'scanner.dart';
 
 void main() => runApp(const MatbodApp());
@@ -457,6 +459,7 @@ class _HomePageState extends State<HomePage> {
   int _refreshVersion = 0;
   bool _polling = false;
   bool _externalScanner = false;
+  bool _imageAdmin = false;
   bool _scannerPreferenceReady = false;
 
   String get _storePath => '/stores/${_store!['id']}';
@@ -597,6 +600,7 @@ class _HomePageState extends State<HomePage> {
       if (store?['id'] != _store?['id']) _productSearch.clear();
       setState(() {
         _email = result['email'] as String;
+        _imageAdmin = result['imageAdmin'] == true;
         _expiryWarningDays =
             result['expiryWarningDays'] as int? ?? _defaultExpiryWarningDays;
         _stores = stores;
@@ -1128,6 +1132,56 @@ class _HomePageState extends State<HomePage> {
     null => const Color(0xFF23703D),
   };
 
+  Future<void> _addProductImage(int productId) => _write(() async {
+    final path = _storePath;
+    final bytes = await pickProductImage(context);
+    if (!mounted || bytes == null) return;
+    await widget.api.post('$path/product-images/upload', {
+      'productId': productId,
+      'data': base64Encode(bytes),
+    });
+    if (mounted) {
+      await _refresh();
+      _notify('Varebildet er sendt til godkjenning.');
+    }
+  });
+
+  Future<void> _reportProductImage(int productId, int imageId) async {
+    final path = _storePath;
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Rapporter varebildet?'),
+        content: const Text('Rapporter hvis bildet er feil eller upassende.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Avbryt'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Rapporter'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || confirm != true) return;
+    await _write(() async {
+      final result = await widget.api.post('$path/product-images/report', {
+        'productId': productId,
+        'imageId': imageId,
+      });
+      if (mounted) {
+        await _refresh();
+        _notify(
+          result['hidden'] == true
+              ? 'Varebildet er skjult.'
+              : 'Bildet er rapportert.',
+        );
+      }
+    });
+  }
+
   Widget _dateLabel(String date, _ExpiryWarning? warning) => Text(
     warning == null
         ? displayDate(date)
@@ -1143,6 +1197,15 @@ class _HomePageState extends State<HomePage> {
     _ExpiryWarning? warning,
     String? nextDate,
   ) {
+    final productId = product['id'] as int;
+    final imageId = product['imageId'] as int?;
+    final privateImageId = product['pendingImageId'] as int?;
+    final pending = product['imagePending'] == true;
+    final code = product['barcode'] as String? ?? '';
+    final findCatalogImage =
+        !pending &&
+        imageId == null &&
+        RegExp(r'^(?:\d{8}|\d{13,14})$').hasMatch(code);
     final quantity = product['quantity'] as int;
     final minimum = product['minimum'] as int;
     final low = quantity < minimum;
@@ -1152,12 +1215,22 @@ class _HomePageState extends State<HomePage> {
       child: ExpansionTile(
         key: PageStorageKey('product-${product['id']}'),
         shape: const Border(),
-        leading: warning != null
-            ? Icon(Icons.warning_amber_rounded, color: _expiryColor(warning))
-            : Icon(
-                low ? Icons.shopping_cart_outlined : Icons.inventory_2_outlined,
-                color: _pine,
-              ),
+        leading: ProductThumbnail(
+          api: widget.api,
+          imageId: imageId ?? privateImageId,
+          productId: productId,
+          catalogPath: findCatalogImage
+              ? '$_storePath/product-images/catalog'
+              : null,
+          placeholder: warning != null
+              ? Icon(Icons.warning_amber_rounded, color: _expiryColor(warning))
+              : Icon(
+                  low
+                      ? Icons.shopping_cart_outlined
+                      : Icons.inventory_2_outlined,
+                  color: _pine,
+                ),
+        ),
         title: Text(product['name'] as String),
         subtitle: Column(
           mainAxisSize: MainAxisSize.min,
@@ -1177,6 +1250,31 @@ class _HomePageState extends State<HomePage> {
           ],
         ),
         children: [
+          if (imageId != null) ...[
+            ProductThumbnail(
+              api: widget.api,
+              imageId: imageId,
+              size: 88,
+              showSource: true,
+            ),
+            ListTile(
+              leading: const Icon(Icons.flag_outlined),
+              title: const Text('Rapporter feil bilde'),
+              onTap: _writing
+                  ? null
+                  : () => _reportProductImage(productId, imageId),
+            ),
+          ] else if (pending)
+            const ListTile(
+              leading: Icon(Icons.hourglass_empty),
+              title: Text('Varebildet venter på godkjenning'),
+            )
+          else
+            ListTile(
+              leading: const Icon(Icons.add_a_photo_outlined),
+              title: const Text('Legg til varebilde'),
+              onTap: _writing ? null : () => _addProductImage(productId),
+            ),
           if (quantity > 0)
             Padding(
               padding: const EdgeInsetsDirectional.fromSTEB(16, 4, 16, 4),
@@ -1443,6 +1541,20 @@ class _HomePageState extends State<HomePage> {
                 : _changeScannerPreference,
           ),
         ],
+      ),
+    if (_imageAdmin)
+      ListTile(
+        leading: const Icon(Icons.flag_outlined),
+        title: const Text('Bildemoderering'),
+        trailing: const Icon(Icons.chevron_right),
+        onTap: () async {
+          await Navigator.of(context).push<void>(
+            MaterialPageRoute(
+              builder: (_) => ImageModerationPage(api: widget.api),
+            ),
+          );
+          if (mounted) await _refresh();
+        },
       ),
     for (final store in _stores)
       Card(

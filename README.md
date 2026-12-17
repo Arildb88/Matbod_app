@@ -87,6 +87,22 @@ Appen åpner en eventuell offentlig personvernerklæring som er satt i `MATBOD_P
 
 Ved innlegging bruker Matbod først varenavnet som allerede er lagret i boden. For nye strekkoder kan serveren foreslå navn fra [Open Food Facts](https://world.openfoodfacts.org/), med norske navn først når de finnes. Forslaget kan redigeres. Eksternt oppslag sender bare strekkoden og Matbods User-Agent. Manglende dekning eller brudd i nettforbindelsen kan håndteres med manuell registrering. Kontroller utløpsdatoen på pakken, siden oppslaget gir produktnavnet.
 
+## Varebilder og bildemoderering
+
+Matbod kan vise et lite katalogbilde fra Open Food Facts. Brukere kan foreslå et eget bilde når varen mangler bilde. Matbod lagrer opplastinger i den eksisterende SQLite-databasen som JPEG på maks 256 × 256 piksler og 64 KiB. Godkjente bilder deles etter strekkode. Bilder uten strekkode deles bare innen samme bod.
+
+Opprett og logg inn på din egen Matbod-konto før du gir den tilgang til **Husstand → Bildemoderering**. Kjør på serveren etter at den nye containeren er startet, og bruk e-postadressen til kontoen din:
+
+```sh
+sudo docker compose exec matbod node image-admin.mjs grant 'din-epost@example.no'
+```
+
+Last inn appen på nytt etter at tilgangen er gitt. I panelet kan du godkjenne nye forslag og fjerne bilder. To ulike kontoer som rapporterer samme bilde, skjuler det automatisk. Bruk `revoke` i kommandoen over for å trekke tilbake moderatortilgangen.
+
+Manuell moderering krever ingen betalt tjeneste. Hvis du har en lokal Ollama-instans med en synsmodell, kan du i tillegg sette `MATBOD_IMAGE_AI_URL` til en adresse containeren kan nå, og `MATBOD_IMAGE_AI_MODEL` til navnet på den installerte modellen. Da sendes bare den komprimerte kopien til den lokale modellen før den lagres. Bilder som passerer vises i panelet og krever fortsatt godkjenning. Hvis modellen er utilgjengelig, avvises innsendingsforsøket. La begge innstillingene være tomme hvis du vil kjøre helt manuelt.
+
+Ved direkte kjøring av serveren eller servertestene må ImageMagick 7 med kommandoen `magick` være installert. Docker-imaget inkluderer det.
+
 ## Personvernside i Docker
 
 Matbod kan vise personvernerklæringen på `/privacy` uten innlogging. Sett inn faktiske verdier i `.env` og start containeren på nytt fra den eksisterende prosjektmappen:

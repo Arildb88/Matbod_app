@@ -34,6 +34,7 @@
     <ul>
       <li><strong>Konto og tilgang.</strong> Vi lagrer e-postadressen din, konto-ID, innloggingsøkter og tilknytningen til bodene dine. Bruker du Matbod-passord, lagrer vi en saltet passordhash.</li>
       <li><strong>Matbod og lister.</strong> Vi lagrer bodnavn, medlemskap, strekkoder, varenavn, antall, minstenivå, utløpsdatoer og innholdet på listene du bruker. Medlemmene i samme bod kan se felles varer og lister. Eieren kan se e-postadressene til medlemmene.</li>
+      <li><strong>Varebilder.</strong> Når du sender inn et bilde, lagrer Matbod en liten kopi uten bildemetadata på serveren. Innsenderen og moderatorer kan se bildet før godkjenning. Godkjente bilder for en strekkode deles med andre innloggede brukere. Bilder av varer uten strekkode deles bare i boden. En bildemoderator kan fjerne bildet. Rapportering knyttes til kontoen for å telle én rapport per bruker.</li>
       <li><strong>Innloggingssikkerhet.</strong> Serveren bruker tilkoblingens IP-adresse midlertidig for å begrense gjentatte passordforsøk.</li>
     </ul>
     <p>Kontoopplysninger og innhold brukes for å levere tjenesten du ber om. Behandlingsgrunnlaget er å oppfylle avtalen om bruk av Matbod. For å begrense misbruk av innloggingen bruker vi nødvendig informasjon på grunnlag av vår berettigede interesse i å beskytte tjenesten og brukerkontoene.</p>
@@ -43,7 +44,7 @@
     <h2 id="sharing">Kamera, strekkoder og eksterne tjenester</h2>
     <ul>
       <li><strong>Kamera.</strong> Strekkoden leses på telefonen. Matbod sender strekkoden til sin server for å registrere varen. Kamerabildene behandles på enheten. På Android bruker Matbod Google ML Kit, som kan sende målinger om bruk og ytelse til Google. Se <a href="https://developers.google.com/ml-kit/terms#privacy">Googles informasjon om ML Kit og personvern</a>.</li>
-      <li><strong>Produktnavn.</strong> Når en vare er ny i boden, kan serveren sende strekkoden og appens tekniske identifikasjon til <a href="https://world.openfoodfacts.org/">Open Food Facts</a> for å foreslå et navn. Oppslaget inneholder ingen e-postadresse, husstandsopplysninger eller konto-ID.</li>
+      <li><strong>Produktnavn og katalogbilder.</strong> Serveren kan sende strekkoden og appens tekniske identifikasjon til <a href="https://world.openfoodfacts.org/">Open Food Facts</a> for å finne navn og bilder. Oppslaget inneholder ingen e-postadresse, husstandsopplysninger eller konto-ID. Appen henter katalogbildene direkte fra Open Food Facts. Bilder du selv sender inn, går til Matbod. Hvis lokal AI-kontroll er aktivert, vurderes bildet på en lokal modell før det lagres.</li>
       <li><strong>Google og Facebook.</strong> Når sosial innlogging er aktivert og du velger den, håndterer leverandøren bekreftelsen av identiteten din. Matbod mottar en kontoidentifikator og kan motta e-postadressen din. Matbod lagrer leverandørtilknytningen hvis du bruker den.</li>
     </ul>
     {{webProvider}}
@@ -59,6 +60,7 @@
     <h2 id="deletion">Slett konto</h2>
     <p>Åpne <strong>Husstand → Profil → Slett konto</strong> i Matbod. {{deletionLink}} Du kan også sende en forespørsel til <a href="{{contactHref}}">{{contact}}</a>.</p>
     <p>Ved sletting fjernes kontoen, innloggingsøktene og leverandørtilknytningene fra den aktive databasen. En bod du eier alene slettes med innholdet. Er det andre medlemmer i boden, beholdes felles varer og lister, og den som har vært medlem lengst overtar som eier.</p>
+    <p>Varebilder som venter på godkjenning og dine bilderapporter slettes sammen med kontoen. Godkjente varebilder kan beholdes uten tilknytning til kontoen.</p>
     {{backups}}
   </section>
 

@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { createMatbod } from './server.mjs';
 
@@ -129,6 +134,82 @@ async function startTestServer(t, options) {
   }
   return call;
 }
+
+test('shared pictures stay private pending approval and hide after distinct reports', async (t) => {
+  const folder = mkdtempSync(join(tmpdir(), 'matbod-images-'));
+  const database = join(folder, 'matbod.sqlite');
+  let screen = false;
+  const call = await startTestServer(t, {
+    database,
+    env: { MATBOD_IMAGE_AI_MODEL: 'test-model' },
+    screenImage: async () => screen,
+    fetchProduct: async () => Response.json({
+      product: {
+        product_name: 'Yoghurt',
+        image_front_small_url: 'https://images.openfoodfacts.org/images/products/example.jpg',
+      },
+    }),
+  });
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const register = async (email) => (await call('/register', null, { email, password: 'image-test-password' })).token;
+  const owner = await register('owner@example.net');
+  const other = await register('other@example.net');
+  const admin = await register('image-admin@example.net');
+  const db = new DatabaseSync(database);
+  db.prepare('INSERT INTO image_admins (user_id) SELECT id FROM users WHERE email = ?').run('image-admin@example.net');
+  db.close();
+  assert.equal((await call('/stores', admin)).imageAdmin, true);
+  await call('/admin/product-images', owner, undefined, 403);
+
+  async function stock(token) {
+    const store = await call('/stores', token, { name: 'Matbod' });
+    const path = '/stores/' + store.id;
+    const snapshot = () => call(path + '/snapshot', token);
+    await call(path + '/stock/add', token, {
+      operationKey: 'first', barcode: '4006381333931', name: 'Yoghurt', quantity: 1,
+    });
+    const id = (await snapshot()).products[0].id;
+    return {
+      snapshot,
+      action: (action, data = {}, status = 200) =>
+        call(path + '/product-images/' + action, token, { productId: id, ...data }, status),
+    };
+  }
+  const first = await stock(owner);
+  const second = await stock(other);
+  await first.action('catalog');
+  const catalogId = (await second.snapshot()).products[0].imageId;
+  assert.match((await call('/product-images/' + catalogId, other)).url, /^https:\/\/images\.openfoodfacts\.org\//);
+  await first.action('report', { imageId: catalogId });
+  await second.action('report', { imageId: catalogId });
+  await call('/admin/product-images', admin, { imageId: catalogId, action: 'delete' });
+  await first.action('catalog');
+  assert.equal((await second.snapshot()).products[0].imageId, null);
+
+  const data = execFileSync('magick', ['-size', '640x480', 'xc:orange', 'png:-']).toString('base64');
+  await first.action('upload', { data }, 422);
+  assert.deepEqual((await call('/admin/product-images', admin)).images, []);
+  screen = true;
+  await first.action('upload', { data });
+  const { pendingImageId: id, imageId } = (await first.snapshot()).products[0];
+  assert.equal(imageId, null);
+  assert.equal((await second.snapshot()).products[0].pendingImageId, null);
+  const file = '/product-images/' + id;
+  assert.ok(Buffer.from((await call(file, owner)).data, 'base64').length <= 65536);
+  await call(file, other, undefined, 404);
+  assert.equal((await call('/admin/product-images', admin)).images[0].aiChecked, 1);
+  await call('/admin/product-images', admin, { imageId: id, action: 'approve' });
+  assert.equal((await second.snapshot()).products[0].imageId, id);
+  assert.ok((await call(file, other)).data);
+  assert.equal((await first.action('report', { imageId: id })).hidden, false);
+  assert.equal((await first.action('report', { imageId: id })).hidden, false);
+  assert.equal((await second.action('report', { imageId: id })).hidden, true);
+  await call(file, owner, undefined, 404);
+  assert.equal((await second.snapshot()).products[0].imageId, null);
+  assert.equal((await call('/admin/product-images', admin)).images[0].reports, 2);
+  await call('/admin/product-images', admin, { imageId: id, action: 'delete' });
+  await call(file, admin, undefined, 404);
+});
 
 test('password change revokes other sessions; members can be removed, leave, and inherit a shared store', async (t) => {
   const call = await startTestServer(t);
@@ -322,7 +403,7 @@ test('barcode lookup uses household names first and degrades to manual entry', a
     assert.deepEqual(await lookup(code), { name: null, source: null });
   }
   assert.deepEqual(requests, [
-    '/api/v3/product/4006381333931', '/api/v3/product/12345678', '/api/v3/product/0012345678901',
+    '/api/v2/product/4006381333931', '/api/v2/product/12345678', '/api/v2/product/0012345678901',
   ]);
 });
 

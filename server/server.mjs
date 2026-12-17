@@ -8,6 +8,7 @@ import { promisify } from 'node:util';
 import { createOAuth } from './oauth.mjs';
 import { createProductCatalog } from './catalog.mjs';
 import { privacyPage } from './privacy.mjs';
+import { createImages, imageRequestLimit } from './images.mjs';
 
 const derive = promisify(scrypt);
 const token = () => randomBytes(32).toString('base64url');
@@ -68,12 +69,12 @@ function expiry(value) {
   throw new HttpError(400, 'Velg en gyldig utløpsdato.');
 }
 
-async function readJson(request) {
+async function readJson(request, limit = 16384) {
   let size = 0;
   const chunks = [];
   for await (const chunk of request) {
     size += chunk.length;
-    if (size > 16384) throw new HttpError(413, 'Forespørselen er for stor.');
+    if (size > limit) throw new HttpError(413, 'Forespørselen er for stor.');
     chunks.push(chunk);
   }
   try {
@@ -85,9 +86,9 @@ async function readJson(request) {
   throw new HttpError(400, 'Kunne ikke lese forespørselen.');
 }
 
-export function createMatbod({ database = ':memory:', env = process.env, exchangeOAuth, fetchProduct } = {}) {
+export function createMatbod({ database = ':memory:', env = process.env, exchangeOAuth, fetchProduct, screenImage } = {}) {
   const oauth = createOAuth(env, HttpError, exchangeOAuth);
-  const productName = createProductCatalog({ fetchProduct });
+  const catalog = createProductCatalog({ fetchProduct });
   const deletionUrl = publicLink(env.MATBOD_DELETION_URL) ??
     (publicLink(env.MATBOD_PUBLIC_URL) &&
       `${env.MATBOD_PUBLIC_URL.replace(/\/+$/, '')}/delete-account`);
@@ -166,6 +167,8 @@ export function createMatbod({ database = ':memory:', env = process.env, exchang
     }
   }
 
+  const images = createImages({ db, get, all, run, transaction, HttpError, env, catalog, screen: screenImage });
+
   transaction(() => {
     if (!all('PRAGMA table_info(members)').some((column) => column.name === 'join_order')) {
       db.exec(`
@@ -211,7 +214,7 @@ export function createMatbod({ database = ':memory:', env = process.env, exchang
     });
   }
 
-  function snapshot(storeId) {
+  function snapshot(storeId, userId) {
     const products = all(`
       SELECT p.id, p.barcode, p.name, p.minimum, COALESCE(SUM(b.quantity), 0) AS quantity,
         c.product_id IS NOT NULL AS restockChecked
@@ -235,7 +238,9 @@ export function createMatbod({ database = ':memory:', env = process.env, exchang
       storeId,
     );
     return {
-      products,
+      products: products.map((product) => ({
+        ...product, ...images.details(storeId, product.barcode, userId),
+      })),
       batches,
       lists,
       items,
@@ -332,6 +337,7 @@ export function createMatbod({ database = ':memory:', env = process.env, exchang
   }
 
   function deleteStore(storeId) {
+    run('DELETE FROM product_images WHERE instr(product_key, ?) = 1', `#store:${storeId}:`);
     run('DELETE FROM restock_checks WHERE product_id IN (SELECT id FROM products WHERE store_id = ?)', storeId);
     run('DELETE FROM batches WHERE product_id IN (SELECT id FROM products WHERE store_id = ?)', storeId);
     run('DELETE FROM products WHERE store_id = ?', storeId);
@@ -368,6 +374,7 @@ export function createMatbod({ database = ':memory:', env = process.env, exchang
       run('DELETE FROM members WHERE user_id = ?', userId);
       run('DELETE FROM identities WHERE user_id = ?', userId);
       run('DELETE FROM sessions WHERE user_id = ?', userId);
+      run("DELETE FROM product_images WHERE submitted_by = ? AND status = 'pending'", userId);
       run('DELETE FROM users WHERE id = ?', userId);
     });
   }
@@ -426,7 +433,8 @@ export function createMatbod({ database = ':memory:', env = process.env, exchang
         type: script ? 'text/javascript' : 'text/html',
       };
     }
-    const body = method === 'POST' ? await readJson(request) : {};
+    const uploadPath = /^\/stores\/\d+\/product-images\/upload$/.test(path);
+    const body = method === 'POST' && !uploadPath ? await readJson(request) : {};
     if (method === 'POST' && ['/register', '/login'].includes(path)) {
       return authenticate(path.slice(1), request, body);
     }
@@ -455,6 +463,13 @@ export function createMatbod({ database = ':memory:', env = process.env, exchang
        WHERE s.token_hash = ? AND s.expires_at > ?`, tokenHash, Date.now(),
     );
     if (!user) throw new HttpError(401, 'Logg inn på nytt.');
+    const preview = /^\/product-images\/(\d+)$/.exec(path);
+    if (method === 'GET' && preview) return images.view(countId(Number(preview[1])), user.id);
+    if (path === '/admin/product-images') {
+      if (!images.admin(user.id)) throw new HttpError(403, 'Du har ikke tilgang til bildemoderering.');
+      if (method === 'GET') return { images: images.moderation() };
+      if (method === 'POST') return images.moderate(countId(body.imageId), body.action);
+    }
     if (method === 'GET' && path === '/profile') {
       return {
         email: user.email, hasPassword: Boolean(user.password_hash),
@@ -512,6 +527,7 @@ export function createMatbod({ database = ':memory:', env = process.env, exchang
     if (method === 'GET' && path === '/stores') {
       return {
         email: user.email, expiryWarningDays: user.expiry_warning_days, stores: userStores(user.id),
+        imageAdmin: images.admin(user.id),
       };
     }
     if (method === 'POST' && path === '/stores') {
@@ -539,7 +555,7 @@ export function createMatbod({ database = ':memory:', env = process.env, exchang
       });
     }
 
-    const match = /^\/stores\/(\d+)\/(snapshot|invite|leave|members|members\/remove|product-lookup|stock\/(?:add|take|ignore-expiry)|minimum|restock|lists|items|items\/\d+)$/.exec(path);
+    const match = /^\/stores\/(\d+)\/(snapshot|invite|leave|members|members\/remove|product-lookup|product-images\/(?:catalog|upload|report)|stock\/(?:add|take|ignore-expiry)|minimum|restock|lists|items|items\/\d+)$/.exec(path);
     if (!match) throw new HttpError(404, 'Fant ikke siden.');
     const storeId = Number(match[1]);
     const action = match[2];
@@ -559,17 +575,32 @@ export function createMatbod({ database = ':memory:', env = process.env, exchang
       const code = barcode(url.searchParams.get('barcode'));
       const known = get('SELECT name FROM products WHERE store_id = ? AND barcode = ?', storeId, code);
       if (known) return { name: known.name, source: 'matbod' };
-      const name = await productName(code);
+      const name = (await catalog(code))?.name ?? null;
       if (!get('SELECT 1 FROM members WHERE store_id = ? AND user_id = ?', storeId, user.id)) {
         throw new HttpError(404, 'Du har ikke tilgang til denne boden.');
       }
       return { name, source: name ? 'open-food-facts' : null };
     }
     if (action === 'members') throw new HttpError(403, 'Bodens eier kan se medlemslisten.');
-    if (method === 'GET' && action === 'snapshot') return { ...snapshot(storeId), owner: Number(store.owner_id === user.id) };
+    if (method === 'GET' && action === 'snapshot') return { ...snapshot(storeId, user.id), owner: Number(store.owner_id === user.id) };
     if (method !== 'POST' || action === 'snapshot') throw new HttpError(405, 'Metoden støttes ikke.');
 
     switch (action) {
+      case 'product-images/catalog':
+      case 'product-images/upload':
+      case 'product-images/report': {
+        const input = uploadPath ? await readJson(request, imageRequestLimit) : body;
+        const product = get('SELECT barcode, name FROM products WHERE id = ? AND store_id = ?', countId(input.productId), storeId);
+        if (!product || !get('SELECT 1 FROM members WHERE store_id = ? AND user_id = ?', storeId, user.id)) {
+          throw new HttpError(404, 'Fant ikke varen.');
+        }
+        if (action === 'product-images/catalog') {
+          await images.addCatalogPhoto(product, storeId);
+          return {};
+        }
+        if (uploadPath) return images.upload(storeId, user.id, product, input.data);
+        return images.report(images.key(storeId, product.barcode), countId(input.imageId), user.id);
+      }
       case 'leave': {
         if (body.confirm !== true) throw new HttpError(400, 'Bekreft at du vil forlate boden.');
         const expectation = Object.hasOwn(body, 'successor') ?

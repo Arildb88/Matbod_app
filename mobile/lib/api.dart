@@ -114,7 +114,9 @@ class MatbodApi {
           );
         }
         return data;
-      })().timeout(const Duration(seconds: 10));
+      })().timeout(
+        Duration(seconds: path.endsWith('/product-images/upload') ? 30 : 10),
+      );
     } on ApiError {
       rethrow;
     } on Exception {

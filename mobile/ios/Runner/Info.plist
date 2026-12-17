@@ -3,7 +3,9 @@
 <plist version="1.0">
 <dict>
 	<key>NSCameraUsageDescription</key>
-	<string>Matbod bruker kameraet for å lese strekkoder på varer.</string>
+	<string>Matbod bruker kameraet til å lese strekkoder og ta varebilder.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Matbod bruker bildebiblioteket når du velger et varebilde.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Matbod kobler til serveren for delt bod og handlelister.</string>
 	<key>NSAppTransportSecurity</key>
