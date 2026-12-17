@@ -697,3 +697,60 @@ test('automatic shopping entries can be dismissed and restored without deleting 
   assert.equal(after.products[0].restockDismissed, 0);
   assert.equal(after.lowStock[0].quantity, 2);
 });
+
+test('shopping receipts update stock and the selected list in one operation', async (t) => {
+  const call = await startTestServer(t);
+  const { token } = await call('/register', null, { email: 'receipt@example.net', password: 'stock-password' });
+  const store = await call('/stores', token, { name: 'Spiskammer' });
+  const other = await call('/stores', token, { name: 'Kjeller' });
+  const path = '/stores/' + store.id;
+  const snapshot = () => call(path + '/snapshot', token);
+  const { lists: [list] } = await snapshot();
+  await call(path + '/items', token, { listId: list.id, name: 'Kaffe', quantity: 2 });
+  const shoppingItem = (await snapshot()).items[0];
+  const receipt = {
+    barcode: '1234', name: 'Kaffe', quantity: 1, minimum: 2, operationKey: 'first', shoppingItem,
+  };
+  await call('/stores/' + other.id + '/stock/add', token, receipt, 409);
+  await call(path + '/stock/add', token, receipt);
+  await call(path + '/stock/add', token, receipt);
+  const partial = await snapshot();
+  assert.equal(partial.items[0].quantity, 1);
+  assert.equal(partial.products[0].quantity, 1);
+  assert.equal(partial.lowStock[0].quantity, 1);
+  await call(path + '/stock/add', token, { ...receipt, operationKey: 'stale' }, 409);
+  await call(path + '/stock/add', token, {
+    ...receipt, operationKey: 'second', shoppingItem: partial.items[0],
+  });
+  const after = await snapshot();
+  assert.deepEqual(after.items, []);
+  assert.deepEqual(after.lowStock, []);
+  assert.equal(after.products[0].quantity, 2);
+});
+
+test('quantity corrections preserve dated stock and take the earliest batch first', async (t) => {
+  const call = await startTestServer(t);
+  const { token } = await call('/register', null, { email: 'quantity@example.net', password: 'stock-password' });
+  const store = await call('/stores', token, { name: 'Matbod' });
+  const path = '/stores/' + store.id;
+  const snapshot = () => call(path + '/snapshot', token);
+  for (const expiresOn of ['2027-01-01', '2027-04-01']) {
+    await call(path + '/stock/add', token, {
+      barcode: '1234', name: 'Kaffe', quantity: 2, minimum: 2, operationKey: expiresOn, expiresOn,
+    });
+  }
+  const productId = (await snapshot()).products[0].id;
+  const edit = (expectedQuantity, quantity, operationKey, status = 200) =>
+    call(path + '/stock/quantity', token, { productId, expectedQuantity, quantity, operationKey }, status);
+  await edit(3, 2, 'stale', 409);
+  await edit(4, 1, 'down');
+  assert.deepEqual((await snapshot()).batches.map(({ expiresOn, quantity }) => [expiresOn, quantity]), [['2027-04-01', 1]]);
+  await edit(1, 3, 'up');
+  await edit(1, 3, 'up');
+  const after = await snapshot();
+  assert.deepEqual(after.batches.map(({ expiresOn, quantity }) => [expiresOn, quantity]), [['2027-04-01', 1], [null, 2]]);
+  assert.deepEqual(after.lowStock, []);
+  await edit(3, 0, 'empty');
+  assert.deepEqual((await snapshot()).batches, []);
+  assert.equal((await snapshot()).lowStock[0].quantity, 2);
+});

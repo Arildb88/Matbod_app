@@ -10,7 +10,7 @@ import 'scanner_focus.dart'
 
 enum ScanSource { camera, external }
 
-enum ScanMode { add, take, search }
+enum ScanMode { add, take, search, shopping }
 
 final _barcodePattern = RegExp(r'^[0-9A-Za-z._-]{1,64}$');
 
@@ -299,6 +299,7 @@ class _ScannerPageState extends State<ScannerPage> {
       ScanMode.add => 'Legg inn vare',
       ScanMode.take => 'Ta ut vare',
       ScanMode.search => 'Søk med kamera',
+      ScanMode.shopping => 'Skann til bod',
     };
     return PopScope(
       canPop: !_handling,
@@ -435,6 +436,8 @@ class _ScannerPageState extends State<ScannerPage> {
                     'Ett skann tar ut én enhet med tidligste utløpsdato.',
                   ScanMode.search =>
                     'Skann strekkoden for å finne varen i boden.',
+                  ScanMode.shopping =>
+                    'Skann en vare på handlelisten for å legge inn én i boden.',
                 }),
                 if (_handling) ...[
                   const SizedBox(height: 16),

@@ -565,6 +565,15 @@ class _SignInPageState extends State<SignInPage> {
 
 enum _StockInput { camera, external, manual }
 
+List<Json> _matchingListItems(List<Json> items, String name) {
+  String normalized(String value) =>
+      value.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
+  final target = normalized(name);
+  return items
+      .where((item) => normalized(item['name'] as String) == target)
+      .toList();
+}
+
 const _defaultExpiryWarningDays = 10;
 
 enum _ExpiryWarning {
@@ -750,12 +759,28 @@ class _HomePageState extends State<HomePage> {
     _searchScanTimer?.cancel();
     _barcodeInput.clear();
     FocusManager.instance.primaryFocus?.unfocus();
+    final path = _storePath;
+    final shoppingListId = _tab == 1 ? _listId : null;
+    if (shoppingListId != null) {
+      unawaited(
+        _write(() async {
+          final message = await _addScanned(
+            context,
+            path,
+            barcode,
+            _knownProduct(barcode),
+            shoppingListId: shoppingListId,
+          );
+          if (message != null) _notify(message);
+        }),
+      );
+      return true;
+    }
     setState(() {
       _exactBarcode = barcode;
       _productSearch.text = barcode;
       _tab = 0;
     });
-    final path = _storePath;
     unawaited(
       _write(() async {
         final snapshot = await widget.api.get('$path/snapshot');
@@ -1034,7 +1059,11 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  Future<_StockInput?> _chooseScanSource(ScanMode mode) {
+  Json? _knownProduct(String barcode) => _pantry.products
+      .where((product) => product['barcode'] == barcode)
+      .firstOrNull;
+
+  Future<_StockInput?> _chooseScanSource({required bool manualBarcode}) {
     return showModalBottomSheet<_StockInput>(
       context: context,
       showDragHandle: true,
@@ -1058,9 +1087,7 @@ class _HomePageState extends State<HomePage> {
               ListTile(
                 leading: const Icon(Icons.edit_outlined),
                 title: Text(
-                  mode == ScanMode.take
-                      ? 'Skriv inn strekkode'
-                      : 'Registrer manuelt',
+                  manualBarcode ? 'Skriv inn strekkode' : 'Registrer manuelt',
                 ),
                 onTap: () => Navigator.pop(context, _StockInput.manual),
               ),
@@ -1071,19 +1098,26 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  Future<void> _scan(ScanMode mode) async {
-    final source = await _chooseScanSource(mode);
+  Future<void> _scan(ScanMode mode, {int? shoppingListId}) async {
+    final manualBarcode = mode == ScanMode.take || shoppingListId != null;
+    final source = await _chooseScanSource(manualBarcode: manualBarcode);
     if (!mounted || source == null || _store == null) return;
     final path = _storePath;
     if (source == _StockInput.manual) {
-      if (mode == ScanMode.take) {
+      if (manualBarcode) {
         final barcode = await showManualBarcode(context);
         if (!mounted || barcode == null) return;
         await _write(() async {
-          final message = await _moveStock(path, {
-            'barcode': barcode,
-          }, taking: true);
-          if (mounted) _notify(message);
+          final message = mode == ScanMode.take
+              ? await _moveStock(path, {'barcode': barcode}, taking: true)
+              : await _addScanned(
+                  context,
+                  path,
+                  barcode,
+                  _knownProduct(barcode),
+                  shoppingListId: shoppingListId,
+                );
+          if (message != null) _notify(message);
         });
         return;
       }
@@ -1099,7 +1133,7 @@ class _HomePageState extends State<HomePage> {
     await Navigator.of(context).push<void>(
       MaterialPageRoute(
         builder: (_) => ScannerPage(
-          mode: mode,
+          mode: shoppingListId == null ? mode : ScanMode.shopping,
           source: source == _StockInput.camera
               ? ScanSource.camera
               : ScanSource.external,
@@ -1109,9 +1143,8 @@ class _HomePageState extends State<HomePage> {
                   context,
                   path,
                   barcode,
-                  _pantry.products
-                      .where((p) => p['barcode'] == barcode)
-                      .firstOrNull,
+                  _knownProduct(barcode),
+                  shoppingListId: shoppingListId,
                 ),
         ),
       ),
@@ -1139,9 +1172,20 @@ class _HomePageState extends State<HomePage> {
     BuildContext context,
     String path,
     String barcode,
-    Json? existing,
-  ) async {
+    Json? existing, {
+    int? shoppingListId,
+  }) async {
     final request = <String, dynamic>{'barcode': barcode};
+    final shoppingItems = shoppingListId == null
+        ? const <Json>[]
+        : _pantry.items
+              .where((item) => item['listId'] == shoppingListId)
+              .toList();
+    final automaticList =
+        shoppingListId != null &&
+        _pantry.lists.any(
+          (list) => list['id'] == shoppingListId && list['automatic'] == 1,
+        );
     String? suggestedName;
     if (existing == null) {
       try {
@@ -1158,42 +1202,81 @@ class _HomePageState extends State<HomePage> {
       }
     }
     if (!context.mounted) return null;
+    final name = existing?['name'] as String? ?? suggestedName;
+    if (shoppingListId != null && name != null) {
+      final matching = _matchingListItems(shoppingItems, name);
+      final productId = existing?['id'];
+      final automaticMatch =
+          automaticList &&
+          productId != null &&
+          _pantry.lowStock.any((item) => item['productId'] == productId);
+      if (matching.length == 1 || (matching.isEmpty && automaticMatch)) {
+        return _moveStock(
+          path,
+          {
+            ...request,
+            'name': name,
+            'quantity': 1,
+            if (matching.length == 1) 'shoppingItem': matching.single,
+          },
+          taking: false,
+          refreshNow: true,
+        );
+      }
+    }
     final details = await showDialog<Json>(
       context: context,
       builder: (_) => _AddBatchDialog(
         barcode: barcode,
         product: existing,
         suggestedName: suggestedName,
+        shoppingItems: shoppingItems,
       ),
     );
     if (details == null) return null;
     request.addAll(details);
-    return _moveStock(path, request, taking: false);
+    return _moveStock(
+      path,
+      request,
+      taking: false,
+      refreshNow: shoppingListId != null,
+    );
   }
 
   Future<String> _moveStock(
     String path,
     Json details, {
     required bool taking,
+    bool refreshNow = false,
   }) async {
-    final request = {...details};
-    request['operationKey'] ??= newOperationKey();
     final route = '$path/stock/${taking ? 'take' : 'add'}';
-    Json result;
-    try {
-      result = await widget.api.post(route, request);
-    } on ApiError catch (error) {
-      if (error.status != null) rethrow;
-      // Reuse the operation key if the first request reached the server.
-      result = await widget.api.post(route, request);
+    final result = await _saveStock(route, details);
+    if (mounted && _store != null && _storePath == path) {
+      final refresh = _refresh();
+      if (refreshNow) {
+        await refresh;
+      } else {
+        unawaited(refresh);
+      }
     }
-    if (mounted && _store != null && _storePath == path) unawaited(_refresh());
     final name = result['name'];
     final date = result['expiresOn'] as String?;
     final dateLabel = date == null ? '' : ', ${displayDate(date)}';
     return taking
         ? 'Tok ut 1 × $name$dateLabel.'
         : 'La inn ${result['quantity']} × $name$dateLabel.';
+  }
+
+  Future<Json> _saveStock(String route, Json details) async {
+    final request = {...details};
+    request['operationKey'] ??= newOperationKey();
+    try {
+      return await widget.api.post(route, request);
+    } on ApiError catch (error) {
+      if (error.status != null) rethrow;
+      // Reuse the operation key if the first request reached the server.
+      return widget.api.post(route, request);
+    }
   }
 
   Future<String?> _ask(
@@ -1225,6 +1308,34 @@ class _HomePageState extends State<HomePage> {
         'minimum': int.tryParse(value),
       });
       await _refresh();
+    });
+  }
+
+  Future<void> _changeQuantity(Json product) async {
+    final path = _storePath;
+    final current = product['quantity'] as int;
+    final value = await _ask(
+      product['name'] as String,
+      'Nytt antall på lager',
+      initial: '$current',
+      number: true,
+    );
+    if (!mounted || value == null || int.parse(value) == current) return;
+    await _write(() async {
+      try {
+        final result = await _saveStock('$path/stock/quantity', {
+          'productId': product['id'],
+          'expectedQuantity': current,
+          'quantity': int.parse(value),
+        });
+        if (mounted) {
+          _notify(
+            '${result['name']} har nå ${result['quantity']} stk på lager.',
+          );
+        }
+      } finally {
+        if (mounted && _store != null && _storePath == path) await _refresh();
+      }
     });
   }
 
@@ -1704,6 +1815,12 @@ class _HomePageState extends State<HomePage> {
               ),
             ),
           ),
+          ListTile(
+            leading: const Icon(Icons.edit_outlined),
+            title: const Text('Endre antall'),
+            subtitle: Text('$quantity stk på lager'),
+            onTap: _writing ? null : () => _changeQuantity(product),
+          ),
           for (final batch in batches) _batchTile(batch, today),
           ListTile(
             leading: const Icon(Icons.tune),
@@ -1813,6 +1930,32 @@ class _HomePageState extends State<HomePage> {
         ],
       ),
       const SizedBox(height: 12),
+      if (active != null)
+        Wrap(
+          spacing: 8,
+          children: [
+            FilledButton.icon(
+              onPressed: _writing
+                  ? null
+                  : () => _scan(
+                      ScanMode.add,
+                      shoppingListId: active['id'] as int,
+                    ),
+              icon: const Icon(Icons.qr_code_scanner),
+              label: const Text('Skann til bod'),
+            ),
+            FilledButton.tonalIcon(
+              onPressed: _writing ? null : _addItem,
+              icon: const Icon(Icons.add),
+              label: const Text('Legg til på listen'),
+            ),
+            TextButton.icon(
+              onPressed: _writing ? null : _chooseStore,
+              icon: const Icon(Icons.expand_more),
+              label: Text(_store!['name'] as String),
+            ),
+          ],
+        ),
       if (automatic && _pantry.lowStock.isNotEmpty) ...[
         Text('Under minimum', style: Theme.of(context).textTheme.titleMedium),
         for (final item in _pantry.lowStock)
@@ -1865,15 +2008,6 @@ class _HomePageState extends State<HomePage> {
           ),
         const SizedBox(height: 12),
       ],
-      if (active != null)
-        Align(
-          alignment: Alignment.centerLeft,
-          child: FilledButton.tonalIcon(
-            onPressed: _writing ? null : _addItem,
-            icon: const Icon(Icons.add),
-            label: const Text('Legg til på listen'),
-          ),
-        ),
       if (items.isEmpty && (!automatic || _pantry.lowStock.isEmpty))
         const Card(child: ListTile(title: Text('Listen er tom'))),
       for (final item in items)
@@ -2215,11 +2349,13 @@ class _AddBatchDialog extends StatefulWidget {
     this.product,
     this.suggestedName,
     this.onSave,
+    this.shoppingItems = const [],
   });
   final String? barcode;
   final Json? product;
   final String? suggestedName;
   final Future<String> Function(Json details)? onSave;
+  final List<Json> shoppingItems;
 
   @override
   State<_AddBatchDialog> createState() => _AddBatchDialogState();
@@ -2236,6 +2372,14 @@ class _AddBatchDialogState extends State<_AddBatchDialog> {
   bool _saving = false;
   String? _error;
   String? _operationKey;
+  late int? _shoppingItemId = _initialShoppingItem();
+
+  int? _initialShoppingItem() {
+    final name = widget.product?['name'] as String? ?? widget.suggestedName;
+    if (name == null) return null;
+    final matches = _matchingListItems(widget.shoppingItems, name);
+    return matches.length == 1 ? matches.single['id'] as int : null;
+  }
 
   bool get _manual => widget.onSave != null;
 
@@ -2247,6 +2391,10 @@ class _AddBatchDialogState extends State<_AddBatchDialog> {
       'quantity': int.parse(_quantity.text),
       'expiresOn': _date?.toIso8601String().split('T').first,
       'ignoreExpiry': _ignoreExpiry,
+      if (_shoppingItemId != null)
+        'shoppingItem': widget.shoppingItems.firstWhere(
+          (item) => item['id'] == _shoppingItemId,
+        ),
       if (widget.product == null) ...{
         'name': _name.text.trim(),
         'minimum': int.parse(_minimum.text),
@@ -2365,6 +2513,41 @@ class _AddBatchDialogState extends State<_AddBatchDialog> {
               ],
               _numberField(_quantity, 'Antall', minimum: 1, enabled: !_saving),
               const SizedBox(height: 12),
+              if (widget.shoppingItems.isNotEmpty) ...[
+                DropdownButtonFormField<int>(
+                  initialValue: _shoppingItemId,
+                  isExpanded: true,
+                  decoration: const InputDecoration(
+                    labelText: 'Vare på handlelisten',
+                  ),
+                  hint: const Text('Ingen oppføring'),
+                  items: [
+                    const DropdownMenuItem<int>(child: Text('Ingen oppføring')),
+                    for (final item in widget.shoppingItems)
+                      DropdownMenuItem<int>(
+                        value: item['id'] as int,
+                        child: Text(
+                          '${item['name']} · ${item['quantity']} stk',
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                  ],
+                  onChanged: _saving
+                      ? null
+                      : (value) => setState(() {
+                          _shoppingItemId = value;
+                          _operationKey = null;
+                          if (value != null && _name.text.trim().isEmpty) {
+                            _name.text =
+                                widget.shoppingItems.firstWhere(
+                                      (item) => item['id'] == value,
+                                    )['name']
+                                    as String;
+                          }
+                        }),
+                ),
+                const SizedBox(height: 12),
+              ],
               if (widget.product == null) ...[
                 _numberField(
                   _minimum,

@@ -247,6 +247,16 @@ export function createMatbod({ database = ':memory:', env = process.env, exchang
     });
   }
 
+  function productQuantity(storeId, productId) {
+    const product = get(`
+      SELECT p.name, COALESCE(SUM(b.quantity), 0) AS quantity
+      FROM products p LEFT JOIN batches b ON b.product_id = p.id
+      WHERE p.id = ? AND p.store_id = ? GROUP BY p.id
+    `, productId, storeId);
+    if (!product) throw new HttpError(404, 'Fant ikke varen.');
+    return product;
+  }
+
   function snapshot(storeId, userId) {
     const products = all(`
       SELECT p.id, p.barcode, p.name, p.minimum, COALESCE(SUM(b.quantity), 0) AS quantity,
@@ -710,7 +720,7 @@ export function createMatbod({ database = ':memory:', env = process.env, exchang
       });
     }
 
-    const match = /^\/stores\/(\d+)\/(snapshot|invite|invite\/email|leave|members|members\/remove|product-lookup|product-images\/(?:catalog|upload|report)|stock\/(?:add|take|delete|ignore-expiry)|minimum|restock|lists|items|items\/\d+)$/.exec(path);
+    const match = /^\/stores\/(\d+)\/(snapshot|invite|invite\/email|leave|members|members\/remove|product-lookup|product-images\/(?:catalog|upload|report)|stock\/(?:add|take|quantity|delete|ignore-expiry)|minimum|restock|lists|items|items\/\d+)$/.exec(path);
     if (!match) throw new HttpError(404, 'Fant ikke siden.');
     const storeId = Number(match[1]);
     const action = match[2];
@@ -827,6 +837,18 @@ export function createMatbod({ database = ':memory:', env = process.env, exchang
             throw new HttpError(400, 'Velg om datoen skal ignoreres.');
           }
           const quantity = count(body.quantity, 1);
+          const shopping = body.shoppingItem;
+          if (shopping != null) {
+            const item = get(`
+              SELECT i.id, i.name, i.quantity FROM list_items i JOIN lists l ON l.id = i.list_id
+              WHERE i.id = ? AND l.id = ? AND l.store_id = ?
+            `, countId(shopping.id), countId(shopping.listId), storeId);
+            if (!item || item.name !== shopping.name || item.quantity !== shopping.quantity) {
+              throw new HttpError(409, 'Handlelistevaren har endret seg. Oppdater listen og prøv igjen.');
+            }
+            if (item.quantity <= quantity) run('DELETE FROM list_items WHERE id = ?', item.id);
+            else run('UPDATE list_items SET quantity = quantity - ?, checked = 0 WHERE id = ?', quantity, item.id);
+          }
           let product = get('SELECT * FROM products WHERE store_id = ? AND barcode = ?', storeId, code);
           if (!product) {
             const name = label(body.name, 'varenavn');
@@ -875,18 +897,42 @@ export function createMatbod({ database = ':memory:', env = process.env, exchang
         if (!result.changes) throw new HttpError(404, 'Fant ikke varepartiet.');
         return {};
       }
+      case 'stock/quantity': {
+        const productId = countId(body.productId);
+        const target = count(body.quantity, 0);
+        return moveStock(storeId, body, action, String(productId), () => {
+          const product = productQuantity(storeId, productId);
+          if (product.quantity !== body.expectedQuantity) {
+            throw new HttpError(409, 'Beholdningen har endret seg. Sjekk antallet og prøv igjen.');
+          }
+          const difference = target - product.quantity;
+          if (difference > 0) {
+            run('INSERT INTO batches (product_id, quantity) VALUES (?, ?)', productId, difference);
+          } else if (difference < 0) {
+            const batches = all(`
+              SELECT id, quantity FROM batches WHERE product_id = ?
+              ORDER BY expires_on IS NULL, expires_on, id
+            `, productId);
+            let remaining = -difference;
+            for (const batch of batches) {
+              if (remaining === 0) break;
+              const removed = Math.min(remaining, batch.quantity);
+              if (removed === batch.quantity) run('DELETE FROM batches WHERE id = ?', batch.id);
+              else run('UPDATE batches SET quantity = quantity - ? WHERE id = ?', removed, batch.id);
+              remaining -= removed;
+            }
+          }
+          if (difference) run('DELETE FROM restock_checks WHERE product_id = ?', productId);
+          return { name: product.name, quantity: target };
+        });
+      }
       case 'stock/delete': {
         const productId = countId(body.productId);
         if (!Number.isSafeInteger(body.quantity) || body.quantity < 0) {
           throw new HttpError(400, 'Ugyldig beholdning.');
         }
         return moveStock(storeId, body, action, String(productId), () => {
-          const product = get(`
-            SELECT p.name, COALESCE(SUM(b.quantity), 0) AS quantity
-            FROM products p LEFT JOIN batches b ON b.product_id = p.id
-            WHERE p.id = ? AND p.store_id = ? GROUP BY p.id
-          `, productId, storeId);
-          if (!product) throw new HttpError(404, 'Fant ikke varen.');
+          const product = productQuantity(storeId, productId);
           if (product.quantity !== body.quantity) {
             throw new HttpError(409, 'Beholdningen har endret seg. Se over varen før du sletter.');
           }

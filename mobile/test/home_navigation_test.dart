@@ -12,6 +12,8 @@ class _HomeApi extends MatbodApi {
   final withdrawals = <Json>[];
   final products = <Json>[];
   final batches = <Json>[];
+  final lists = <Json>[];
+  final items = <Json>[];
   final stores = <Json>[
     {'id': 1, 'name': 'Demobod', 'owner': 1},
   ];
@@ -37,6 +39,12 @@ class _HomeApi extends MatbodApi {
       product['quantity'] = (product['quantity'] as int) - 1;
       return {'name': product['name'], 'quantity': 1};
     }
+    if (path == '/stores/1/stock/quantity') {
+      final product = products.singleWhere((p) => p['id'] == body['productId']);
+      expect(body['expectedQuantity'], product['quantity']);
+      product['quantity'] = body['quantity'];
+      return {'name': product['name'], 'quantity': body['quantity']};
+    }
     if (path == '/stores/1/stock/ignore-expiry') {
       final batch = batches.singleWhere(
         (batch) => batch['id'] == body['batchId'],
@@ -49,6 +57,13 @@ class _HomeApi extends MatbodApi {
     final product = products
         .where((p) => p['barcode'] == body['barcode'])
         .firstOrNull;
+    if (body['shoppingItem'] case final Json shopping) {
+      items.removeWhere((item) => item['id'] == shopping['id']);
+    }
+    if (product != null) {
+      product['quantity'] =
+          (product['quantity'] as int) + (body['quantity'] as int);
+    }
     return {
       'name': body['name'] ?? product?['name'],
       'quantity': body['quantity'],
@@ -65,8 +80,8 @@ class _HomeApi extends MatbodApi {
     '/stores/1/snapshot' => {
       'products': products,
       'batches': batches,
-      'lists': [],
-      'items': [],
+      'lists': lists,
+      'items': items,
       'lowStock': [],
     },
     '/stores/2/snapshot' => {
@@ -82,6 +97,57 @@ class _HomeApi extends MatbodApi {
 
 void main() {
   setUp(() => FlutterSecureStorage.setMockInitialValues({}));
+
+  testWidgets(
+    'shopping scan receives one product and the pantry can edit its quantity',
+    (tester) async {
+      const barcode = '4006381333931';
+      final api = _HomeApi();
+      api.products.add({
+        'id': 1,
+        'name': 'Kaffe',
+        'quantity': 1,
+        'minimum': 0,
+        'barcode': barcode,
+      });
+      api.lists.add({'id': 5, 'name': 'Innkjøp', 'automatic': 0});
+      api.items.add({'id': 6, 'name': 'Kaffe', 'quantity': 1, 'listId': 5});
+      await tester.pumpWidget(
+        MaterialApp(
+          home: HomePage(api: api, onLogout: ({bool revoke = true}) async {}),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final nav = find.byType(NavigationBar);
+      await tester.tap(find.descendant(of: nav, matching: find.text('Lister')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Skann til bod'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Skriv inn strekkode'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), barcode);
+      await tester.tap(find.text('Bruk kode'));
+      await tester.pumpAndSettle();
+      expect(api.additions.single['barcode'], barcode);
+      expect(api.additions.single['quantity'], 1);
+      expect((api.additions.single['shoppingItem'] as Json)['id'], 6);
+      expect(find.text('Listen er tom'), findsOneWidget);
+      await tester.tap(find.descendant(of: nav, matching: find.text('Bod')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Kaffe'));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Endre antall'));
+      await tester.tap(find.text('Endre antall'));
+      await tester.pumpAndSettle();
+      final quantity = find.widgetWithText(TextField, 'Nytt antall på lager');
+      expect(tester.widget<TextField>(quantity).controller!.text, '2');
+      await tester.enterText(quantity, '4');
+      await tester.tap(find.text('Lagre'));
+      await tester.pumpAndSettle();
+      expect(api.products.single['quantity'], 4);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 
   testWidgets('Bod can create and switch between pantries', (tester) async {
     final api = _HomeApi();
