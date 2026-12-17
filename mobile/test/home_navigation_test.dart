@@ -34,16 +34,38 @@ class _HomeApi extends MatbodApi {
     if (path == '/stores/1/stock/take') {
       withdrawals.add(body);
       final product = products.singleWhere(
-        (p) => p['barcode'] == body['barcode'],
+        (p) => body['productId'] != null
+            ? p['id'] == body['productId']
+            : p['barcode'] == body['barcode'],
       );
       product['quantity'] = (product['quantity'] as int) - 1;
       return {'name': product['name'], 'quantity': 1};
+    }
+    if (path == '/stores/1/stock/delete') {
+      final product = products.singleWhere((p) => p['id'] == body['productId']);
+      expect(body['quantity'], product['quantity']);
+      products.remove(product);
+      return {'name': product['name'], 'quantity': body['quantity']};
     }
     if (path == '/stores/1/stock/quantity') {
       final product = products.singleWhere((p) => p['id'] == body['productId']);
       expect(body['expectedQuantity'], product['quantity']);
       product['quantity'] = body['quantity'];
       return {'name': product['name'], 'quantity': body['quantity']};
+    }
+    if (path == '/stores/1/minimum') {
+      final product = products.singleWhere((p) => p['id'] == body['id']);
+      product['minimum'] = body['minimum'];
+      return {};
+    }
+    if (path == '/stores/1/stock/expiry') {
+      final batch = batches.singleWhere(
+        (batch) => batch['id'] == body['batchId'],
+      );
+      expect(body['productId'], batch['productId']);
+      expect(body['expectedExpiresOn'], batch['expiresOn']);
+      batch['expiresOn'] = body['expiresOn'];
+      return {};
     }
     if (path == '/stores/1/stock/ignore-expiry') {
       final batch = batches.singleWhere(
@@ -98,6 +120,37 @@ class _HomeApi extends MatbodApi {
 void main() {
   setUp(() => FlutterSecureStorage.setMockInitialValues({}));
 
+  testWidgets('Slett vare distinguishes one unit from deleting all stock', (
+    tester,
+  ) async {
+    final api = _HomeApi();
+    api.products.add({'id': 1, 'name': 'Kaffe', 'quantity': 3, 'minimum': 0});
+    await tester.pumpWidget(
+      MaterialApp(
+        home: HomePage(api: api, onLogout: ({bool revoke = true}) async {}),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Kaffe'));
+    await tester.pumpAndSettle();
+    final delete = find.text('Slett vare');
+    await tester.ensureVisible(delete);
+    await tester.tap(delete);
+    await tester.pumpAndSettle();
+    expect(api.products.single['quantity'], 3);
+    await tester.tap(find.text('Slett én'));
+    await tester.pumpAndSettle();
+    expect(api.withdrawals.single['productId'], 1);
+    expect(api.products.single['quantity'], 2);
+    await tester.ensureVisible(delete);
+    await tester.tap(delete);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Slett alle'));
+    await tester.pumpAndSettle();
+    expect(api.products, isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets(
     'shopping scan receives one product and the pantry can edit its quantity',
     (tester) async {
@@ -136,7 +189,9 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('Kaffe'));
       await tester.pumpAndSettle();
-      await tester.ensureVisible(find.text('Endre antall'));
+      await tester.ensureVisible(find.text('Endre vare'));
+      await tester.tap(find.text('Endre vare'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Endre antall'));
       await tester.pumpAndSettle();
       final quantity = find.widgetWithText(TextField, 'Nytt antall på lager');
@@ -145,6 +200,16 @@ void main() {
       await tester.tap(find.text('Lagre'));
       await tester.pumpAndSettle();
       expect(api.products.single['quantity'], 4);
+      await tester.tap(find.text('Endre vare'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Minimum på lager'));
+      await tester.pumpAndSettle();
+      final minimum = find.widgetWithText(TextField, 'Minimum på lager');
+      expect(tester.widget<TextField>(minimum).controller!.text, '0');
+      await tester.enterText(minimum, '3');
+      await tester.tap(find.text('Lagre'));
+      await tester.pumpAndSettle();
+      expect(api.products.single['minimum'], 3);
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );
@@ -572,6 +637,21 @@ void main() {
     await tester.tap(option);
     await tester.pumpAndSettle();
     expect(expired, findsOneWidget);
+    final edit = find.text('Endre vare');
+    await tester.ensureVisible(edit);
+    await tester.tap(edit);
+    await tester.pumpAndSettle();
+    final expiredBatch = find.widgetWithText(ListTile, displayDate(date(-1)));
+    final clear = find.descendant(
+      of: expiredBatch,
+      matching: find.byTooltip('Fjern utløpsdato'),
+    );
+    await tester.ensureVisible(clear);
+    await tester.tap(clear);
+    await tester.pumpAndSettle();
+    expect(api.batches.first['expiresOn'], isNull);
+    expect(api.batches[1]['expiresOn'], date(10));
+    expect(expired, findsNothing);
     final navigation = find.byType(NavigationBar);
     await tester.tap(
       find.descendant(of: navigation, matching: find.text('Husstand')),

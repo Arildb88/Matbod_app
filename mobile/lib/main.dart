@@ -565,6 +565,10 @@ class _SignInPageState extends State<SignInPage> {
 
 enum _StockInput { camera, external, manual }
 
+enum _DeleteStockChoice { one, all }
+
+enum _StockEdit { quantity, minimum, expiry, clearExpiry }
+
 List<Json> _matchingListItems(List<Json> items, String name) {
   String normalized(String value) =>
       value.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
@@ -1339,54 +1343,172 @@ class _HomePageState extends State<HomePage> {
     });
   }
 
+  Future<void> _editProduct(Json product, List<Json> batches) async {
+    final choice =
+        await showModalBottomSheet<({_StockEdit field, Json? batch})>(
+          context: context,
+          showDragHandle: true,
+          builder: (context) => SafeArea(
+            child: ListView(
+              shrinkWrap: true,
+              children: [
+                ListTile(title: Text(product['name'] as String)),
+                ListTile(
+                  leading: const Icon(Icons.numbers),
+                  title: const Text('Endre antall'),
+                  subtitle: Text('${product['quantity']} stk på lager'),
+                  onTap: () => Navigator.pop(context, (
+                    field: _StockEdit.quantity,
+                    batch: null,
+                  )),
+                ),
+                ListTile(
+                  leading: const Icon(Icons.tune),
+                  title: const Text('Minimum på lager'),
+                  subtitle: Text('${product['minimum']} stk'),
+                  onTap: () => Navigator.pop(context, (
+                    field: _StockEdit.minimum,
+                    batch: null,
+                  )),
+                ),
+                if (batches.isNotEmpty) ...[
+                  const Divider(),
+                  const ListTile(title: Text('Utløpsdato per parti')),
+                  for (final batch in batches)
+                    ListTile(
+                      leading: const Icon(Icons.event_outlined),
+                      title: Text(displayDate(batch['expiresOn'] as String?)),
+                      subtitle: Text('${batch['quantity']} stk'),
+                      onTap: () => Navigator.pop(context, (
+                        field: _StockEdit.expiry,
+                        batch: batch,
+                      )),
+                      trailing: batch['expiresOn'] == null
+                          ? null
+                          : IconButton(
+                              tooltip: 'Fjern utløpsdato',
+                              icon: const Icon(Icons.event_busy_outlined),
+                              onPressed: () => Navigator.pop(context, (
+                                field: _StockEdit.clearExpiry,
+                                batch: batch,
+                              )),
+                            ),
+                    ),
+                ],
+              ],
+            ),
+          ),
+        );
+    if (!mounted || choice == null) return;
+    switch (choice.field) {
+      case _StockEdit.quantity:
+        await _changeQuantity(product);
+      case _StockEdit.minimum:
+        await _minimum(product);
+      case _StockEdit.expiry:
+      case _StockEdit.clearExpiry:
+        await _editBatchExpiry(
+          product['id'] as int,
+          choice.batch!,
+          clear: choice.field == _StockEdit.clearExpiry,
+        );
+    }
+  }
+
+  Future<void> _editBatchExpiry(
+    int productId,
+    Json batch, {
+    required bool clear,
+  }) async {
+    final path = _storePath;
+    final current = batch['expiresOn'] as String?;
+    String? date;
+    if (!clear) {
+      final initialDate = current == null
+          ? DateTime.now()
+          : DateTime.parse(current);
+      final firstDate = DateTime(2000);
+      final lastDate = DateTime(2100, 12, 31);
+      final selected = await showDatePicker(
+        context: context,
+        initialDate: initialDate,
+        firstDate: initialDate.isBefore(firstDate) ? initialDate : firstDate,
+        lastDate: initialDate.isAfter(lastDate) ? initialDate : lastDate,
+        initialEntryMode: DatePickerEntryMode.input,
+      );
+      if (selected == null || !mounted) return;
+      date = selected.toIso8601String().split('T').first;
+    }
+    if (date == current) return;
+    await _write(() async {
+      try {
+        await widget.api.post('$path/stock/expiry', {
+          'productId': productId,
+          'batchId': batch['id'],
+          'expectedExpiresOn': current,
+          'expiresOn': date,
+        });
+        if (mounted) _notify('Utløpsdatoen er oppdatert.');
+      } finally {
+        if (mounted && _store != null && _storePath == path) await _refresh();
+      }
+    });
+  }
+
   Future<void> _deleteProduct(Json product) async {
     final path = _storePath;
     final quantity = product['quantity'] as int;
     final name = product['name'] as String;
-    final confirm = await showDialog<bool>(
+    final choice = await showDialog<_DeleteStockChoice>(
       context: context,
       builder: (context) => AlertDialog(
         title: Text('Slette $name?'),
         content: Text(
           quantity > 0
-              ? 'Alle $quantity stk fjernes fra boden sammen med en eventuell automatisk oppføring på handlelisten.'
-              : 'Varen fjernes fra boden og fra den automatiske handlelisten.',
+              ? 'Du har $quantity stk på lager. «Slett alle» fjerner hele varen og eventuell automatisk oppføring på handlelisten.'
+              : 'Varen er utsolgt. «Slett alle» fjerner varekortet og den automatiske oppføringen på handlelisten.',
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context),
             child: const Text('Avbryt'),
           ),
-          FilledButton(
-            style: FilledButton.styleFrom(
-              backgroundColor: Theme.of(context).colorScheme.error,
-              foregroundColor: Theme.of(context).colorScheme.onError,
+          TextButton(
+            style: TextButton.styleFrom(
+              foregroundColor: Theme.of(context).colorScheme.error,
             ),
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('Slett vare'),
+            onPressed: () => Navigator.pop(context, _DeleteStockChoice.all),
+            child: const Text('Slett alle'),
           ),
+          if (quantity > 0)
+            FilledButton(
+              onPressed: () => Navigator.pop(context, _DeleteStockChoice.one),
+              child: const Text('Slett én'),
+            ),
         ],
       ),
     );
-    if (!mounted || confirm != true) return;
+    if (!mounted || choice == null) return;
     await _write(() async {
-      final request = {
-        'productId': product['id'],
-        'quantity': quantity,
-        'operationKey': newOperationKey(),
-      };
-      final route = '$path/stock/delete';
+      if (choice == _DeleteStockChoice.one) {
+        final message = await _moveStock(
+          path,
+          {'productId': product['id']},
+          taking: true,
+          refreshNow: true,
+        );
+        if (mounted) _notify(message);
+        return;
+      }
       try {
-        await widget.api.post(route, request);
-      } on ApiError catch (error) {
-        if (error.status != null) {
-          if (mounted && _store != null && _storePath == path) await _refresh();
-          rethrow;
-        }
-        await widget.api.post(route, request);
+        await _saveStock('$path/stock/delete', {
+          'productId': product['id'],
+          'quantity': quantity,
+        });
+      } finally {
+        if (mounted && _store != null && _storePath == path) await _refresh();
       }
       if (mounted && _store != null && _storePath == path) {
-        await _refresh();
         _notify('$name ble slettet fra boden.');
       }
     });
@@ -1817,18 +1939,10 @@ class _HomePageState extends State<HomePage> {
           ),
           ListTile(
             leading: const Icon(Icons.edit_outlined),
-            title: const Text('Endre antall'),
-            subtitle: Text('$quantity stk på lager'),
-            onTap: _writing ? null : () => _changeQuantity(product),
+            title: const Text('Endre vare'),
+            onTap: _writing ? null : () => _editProduct(product, batches),
           ),
           for (final batch in batches) _batchTile(batch, today),
-          ListTile(
-            leading: const Icon(Icons.tune),
-            title: const Text('Minimum på lager'),
-            subtitle: Text('$minimum stk'),
-            enabled: !_writing,
-            onTap: () => _minimum(product),
-          ),
           if (restockDismissed)
             ListTile(
               leading: const Icon(Icons.add_shopping_cart_outlined),

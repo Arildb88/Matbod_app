@@ -720,7 +720,7 @@ export function createMatbod({ database = ':memory:', env = process.env, exchang
       });
     }
 
-    const match = /^\/stores\/(\d+)\/(snapshot|invite|invite\/email|leave|members|members\/remove|product-lookup|product-images\/(?:catalog|upload|report)|stock\/(?:add|take|quantity|delete|ignore-expiry)|minimum|restock|lists|items|items\/\d+)$/.exec(path);
+    const match = /^\/stores\/(\d+)\/(snapshot|invite|invite\/email|leave|members|members\/remove|product-lookup|product-images\/(?:catalog|upload|report)|stock\/(?:add|take|quantity|delete|expiry|ignore-expiry)|minimum|restock|lists|items|items\/\d+)$/.exec(path);
     if (!match) throw new HttpError(404, 'Fant ikke siden.');
     const storeId = Number(match[1]);
     const action = match[2];
@@ -896,6 +896,27 @@ export function createMatbod({ database = ':memory:', env = process.env, exchang
         `, Number(body.ignoreExpiry), countId(body.batchId), storeId);
         if (!result.changes) throw new HttpError(404, 'Fant ikke varepartiet.');
         return {};
+      }
+      case 'stock/expiry': {
+        const productId = countId(body.productId);
+        const batchId = countId(body.batchId);
+        if (!Object.hasOwn(body, 'expiresOn') || !Object.hasOwn(body, 'expectedExpiresOn')) {
+          throw new HttpError(400, 'Oppgi utløpsdatoen for partiet.');
+        }
+        const expiresOn = expiry(body.expiresOn);
+        const expected = expiry(body.expectedExpiresOn);
+        return transaction(() => {
+          const batch = get(`
+            SELECT b.expires_on FROM batches b JOIN products p ON p.id = b.product_id
+            WHERE b.id = ? AND p.id = ? AND p.store_id = ?
+          `, batchId, productId, storeId);
+          if (!batch) throw new HttpError(404, 'Fant ikke varepartiet.');
+          if (batch.expires_on !== expected && batch.expires_on !== expiresOn) {
+            throw new HttpError(409, 'Utløpsdatoen har endret seg. Sjekk partiet og prøv igjen.');
+          }
+          run('UPDATE batches SET expires_on = ? WHERE id = ?', expiresOn, batchId);
+          return {};
+        });
       }
       case 'stock/quantity': {
         const productId = countId(body.productId);

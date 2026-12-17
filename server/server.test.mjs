@@ -754,3 +754,39 @@ test('quantity corrections preserve dated stock and take the earliest batch firs
   assert.deepEqual((await snapshot()).batches, []);
   assert.equal((await snapshot()).lowStock[0].quantity, 2);
 });
+
+test('expiry corrections apply to the chosen batch and change which unit is taken first', async (t) => {
+  const call = await startTestServer(t);
+  const { token } = await call('/register', null, { email: 'expiry@example.net', password: 'stock-password' });
+  const store = await call('/stores', token, { name: 'Matbod' });
+  const otherStore = await call('/stores', token, { name: 'Ekstrabod' });
+  const path = '/stores/' + store.id;
+  const snapshot = () => call(path + '/snapshot', token);
+  for (const expiresOn of ['2027-04-01', '2027-05-01']) {
+    await call(path + '/stock/add', token, {
+      barcode: '1234', name: 'Kaffe', quantity: 2, minimum: 1, operationKey: expiresOn, expiresOn,
+    });
+  }
+  const before = await snapshot();
+  const productId = before.products[0].id;
+  const batchId = before.batches[1].id;
+  const edit = { productId, batchId, expiresOn: '2027-03-01', expectedExpiresOn: '2027-05-01' };
+  await call('/stores/' + otherStore.id + '/stock/expiry', token, edit, 404);
+  await call(path + '/stock/expiry', token, { ...edit, expiresOn: '2027-02-30' }, 400);
+  await call(path + '/stock/expiry', token, edit);
+  await call(path + '/stock/expiry', token, edit);
+  await call(path + '/stock/expiry', token, { ...edit, expiresOn: null }, 409);
+  assert.deepEqual((await snapshot()).batches.map(({ id, expiresOn, quantity }) => [id, expiresOn, quantity]), [
+    [batchId, '2027-03-01', 2], [before.batches[0].id, '2027-04-01', 2],
+  ]);
+  const taken = await call(path + '/stock/take', token, { productId, operationKey: 'take' });
+  assert.equal(taken.expiresOn, '2027-03-01');
+  await call(path + '/stock/expiry', token, { ...edit, expiresOn: null, expectedExpiresOn: taken.expiresOn });
+  await call(path + '/minimum', token, { id: productId, minimum: 4 });
+  const after = await snapshot();
+  assert.deepEqual(after.batches.map(({ expiresOn, quantity }) => [expiresOn, quantity]), [
+    ['2027-04-01', 2], [null, 1],
+  ]);
+  assert.equal(after.products[0].minimum, 4);
+  assert.equal(after.lowStock[0].quantity, 1);
+});
