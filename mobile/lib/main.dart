@@ -405,7 +405,7 @@ class _SignInPageState extends State<SignInPage> {
 
 enum _StockInput { camera, external, manual }
 
-const _expiryWarningDays = 7;
+const _defaultExpiryWarningDays = 10;
 
 enum _ExpiryWarning {
   expired('Utgått på dato'),
@@ -416,7 +416,7 @@ enum _ExpiryWarning {
   final String label;
 }
 
-_ExpiryWarning? _expiryWarning(String? date, DateTime today) {
+_ExpiryWarning? _expiryWarning(String? date, DateTime today, int warningDays) {
   final expiry = DateTime.tryParse(date ?? '');
   if (expiry == null) return null;
   final days = DateTime.utc(
@@ -426,7 +426,7 @@ _ExpiryWarning? _expiryWarning(String? date, DateTime today) {
   ).difference(today).inDays;
   if (days < 0) return _ExpiryWarning.expired;
   if (days == 0) return _ExpiryWarning.today;
-  if (days <= _expiryWarningDays) return _ExpiryWarning.soon;
+  if (days <= warningDays) return _ExpiryWarning.soon;
   return null;
 }
 
@@ -451,6 +451,7 @@ class _HomePageState extends State<HomePage> {
   String _email = '';
   int _tab = 0;
   int? _listId;
+  int _expiryWarningDays = _defaultExpiryWarningDays;
   int _refreshVersion = 0;
   bool _polling = false;
 
@@ -488,6 +489,8 @@ class _HomePageState extends State<HomePage> {
       if (store?['id'] != _store?['id']) _productSearch.clear();
       setState(() {
         _email = result['email'] as String;
+        _expiryWarningDays =
+            result['expiryWarningDays'] as int? ?? _defaultExpiryWarningDays;
         _stores = stores;
         _store = store;
         _pantry = const Pantry.empty();
@@ -821,6 +824,24 @@ class _HomePageState extends State<HomePage> {
     });
   }
 
+  Future<void> _editExpiryWarning() async {
+    final value = await _ask(
+      'Datovarsler',
+      'Dager før utløpsdato',
+      initial: '$_expiryWarningDays',
+      number: true,
+    );
+    if (!mounted || value == null) return;
+    await _write(() async {
+      final result = await widget.api.post('/profile/expiry-warning', {
+        'days': int.parse(value),
+      });
+      if (mounted) {
+        setState(() => _expiryWarningDays = result['expiryWarningDays'] as int);
+      }
+    });
+  }
+
   Future<void> _newList() async {
     final name = await _ask('Opprett delt liste', 'Listenavn');
     if (!mounted || name == null) return;
@@ -877,7 +898,9 @@ class _HomePageState extends State<HomePage> {
     final urgent = <Widget>[];
     final other = <Widget>[];
     for (final product in _pantry.products) {
-      if (!(product['name'] as String).toLowerCase().startsWith(query)) {
+      final name = (product['name'] as String).toLowerCase();
+      final barcode = (product['barcode'] as String? ?? '').toLowerCase();
+      if (!name.startsWith(query) && !_matchesBarcode(barcode, query)) {
         continue;
       }
       final batches = batchesByProduct[product['id']] ?? const <Json>[];
@@ -886,10 +909,10 @@ class _HomePageState extends State<HomePage> {
           .map((batch) => batch['expiresOn'] as String?)
           .nonNulls;
       final firstDate = trackedDates.firstOrNull;
-      final warning = _expiryWarning(firstDate, today);
+      final warning = _expiryWarning(firstDate, today, _expiryWarningDays);
       final nextDate = warning == _ExpiryWarning.expired
           ? trackedDates.where((date) {
-              final status = _expiryWarning(date, today);
+              final status = _expiryWarning(date, today, _expiryWarningDays);
               return status != null && status != warning;
             }).firstOrNull
           : null;
@@ -965,7 +988,7 @@ class _HomePageState extends State<HomePage> {
         textInputAction: TextInputAction.search,
         onChanged: (_) => setState(() {}),
         decoration: InputDecoration(
-          labelText: 'Søk etter vare',
+          labelText: 'Søk etter varenavn eller strekkode',
           prefixIcon: const Icon(Icons.search),
           suffixIcon: _productSearch.text.isEmpty
               ? null
@@ -993,6 +1016,27 @@ class _HomePageState extends State<HomePage> {
     ]);
   }
 
+  bool _matchesBarcode(String barcode, String query) {
+    if (barcode.startsWith('#manual:')) return false;
+    if (barcode.startsWith(query)) return true;
+    // Also match the UPC-A form of a stored zero-prefixed GTIN.
+    return RegExp(r'^0\d{12}$').hasMatch(barcode) &&
+        barcode.substring(1).startsWith(query);
+  }
+
+  Color _expiryColor(_ExpiryWarning? warning) => switch (warning) {
+    _ExpiryWarning.expired => Theme.of(context).colorScheme.error,
+    _ExpiryWarning.today || _ExpiryWarning.soon => const Color(0xFFAB5000),
+    null => const Color(0xFF23703D),
+  };
+
+  Widget _dateLabel(String date, _ExpiryWarning? warning) => Text(
+    warning == null
+        ? displayDate(date)
+        : '${warning.label} · ${displayDate(date)}',
+    style: TextStyle(color: _expiryColor(warning), fontWeight: FontWeight.w600),
+  );
+
   Widget _productCard(
     Json product,
     List<Json> batches,
@@ -1004,9 +1048,6 @@ class _HomePageState extends State<HomePage> {
     final quantity = product['quantity'] as int;
     final minimum = product['minimum'] as int;
     final low = quantity < minimum;
-    final expiryColor = warning == _ExpiryWarning.expired
-        ? Theme.of(context).colorScheme.error
-        : const Color(0xFF805400);
     return Card(
       key: ValueKey(product['id']),
       clipBehavior: Clip.antiAlias,
@@ -1014,7 +1055,7 @@ class _HomePageState extends State<HomePage> {
         key: PageStorageKey('product-${product['id']}'),
         shape: const Border(),
         leading: warning != null
-            ? Icon(Icons.warning_amber_rounded, color: expiryColor)
+            ? Icon(Icons.warning_amber_rounded, color: _expiryColor(warning))
             : Icon(
                 low ? Icons.shopping_cart_outlined : Icons.inventory_2_outlined,
                 color: _pine,
@@ -1025,24 +1066,15 @@ class _HomePageState extends State<HomePage> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              '${low ? '$quantity stk · under minimum ($minimum)' : '$quantity stk'}'
-              '${firstDate == null || warning != null ? '' : ' · ${displayDate(firstDate)}'}',
+              low
+                  ? '$quantity stk · under minimum ($minimum)'
+                  : '$quantity stk',
             ),
-            if (warning != null)
-              Text(
-                '${warning.label} · ${displayDate(firstDate)}',
-                style: TextStyle(
-                  color: expiryColor,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
+            if (firstDate != null) _dateLabel(firstDate, warning),
             if (nextDate != null)
-              Text(
-                '${_expiryWarning(nextDate, today)!.label} · ${displayDate(nextDate)}',
-                style: const TextStyle(
-                  color: Color(0xFF805400),
-                  fontWeight: FontWeight.w600,
-                ),
+              _dateLabel(
+                nextDate,
+                _expiryWarning(nextDate, today, _expiryWarningDays),
               ),
           ],
         ),
@@ -1082,8 +1114,22 @@ class _HomePageState extends State<HomePage> {
   Widget _batchTile(Json batch, DateTime today) {
     final date = batch['expiresOn'] as String?;
     final ignored = batch['ignoreExpiry'] == 1;
-    final warning = ignored ? null : _expiryWarning(date, today);
-    final title = Text('${displayDate(date)} · ${batch['quantity']} stk');
+    final warning = ignored
+        ? null
+        : _expiryWarning(date, today, _expiryWarningDays);
+    final title = Text.rich(
+      TextSpan(
+        children: [
+          TextSpan(
+            text: displayDate(date),
+            style: date == null || ignored
+                ? null
+                : TextStyle(color: _expiryColor(warning)),
+          ),
+          TextSpan(text: ' · ${batch['quantity']} stk'),
+        ],
+      ),
+    );
     if (date == null && !ignored) {
       return ListTile(
         dense: true,
@@ -1274,6 +1320,18 @@ class _HomePageState extends State<HomePage> {
         subtitle: Text(_email),
         trailing: const Icon(Icons.chevron_right),
         onTap: _openProfile,
+      ),
+    if (_email.isNotEmpty)
+      ListTile(
+        leading: const Icon(Icons.tune),
+        title: const Text('Innstillinger'),
+        subtitle: Text(
+          _expiryWarningDays == 0
+              ? 'Datovarsler på utløpsdagen'
+              : 'Datovarsler · $_expiryWarningDays dager før',
+        ),
+        trailing: const Icon(Icons.chevron_right),
+        onTap: _writing ? null : _editExpiryWarning,
       ),
     for (final store in _stores)
       Card(

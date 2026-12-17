@@ -177,6 +177,9 @@ export function createMatbod({ database = ':memory:', env = process.env, exchang
     if (!all('PRAGMA table_info(batches)').some((column) => column.name === 'ignore_expiry')) {
       db.exec('ALTER TABLE batches ADD COLUMN ignore_expiry INTEGER NOT NULL DEFAULT 0');
     }
+    if (!all('PRAGMA table_info(users)').some((column) => column.name === 'expiry_warning_days')) {
+      db.exec('ALTER TABLE users ADD COLUMN expiry_warning_days INTEGER NOT NULL DEFAULT 10');
+    }
   });
 
   function addMember(storeId, userId) {
@@ -470,6 +473,11 @@ export function createMatbod({ database = ':memory:', env = process.env, exchang
         return oauth.start(body.provider, user.id, tokenHash);
       });
     }
+    if (method === 'POST' && path === '/profile/expiry-warning') {
+      const days = count(body.days, 0);
+      run('UPDATE users SET expiry_warning_days = ? WHERE id = ?', days, user.id);
+      return { expiryWarningDays: days };
+    }
     if (method === 'POST' && path === '/profile/password') {
       if (!user.password_hash) throw new HttpError(400, 'Denne kontoen bruker sosial innlogging.');
       return limitPassword(request, async () => {
@@ -502,7 +510,9 @@ export function createMatbod({ database = ':memory:', env = process.env, exchang
       return {};
     }
     if (method === 'GET' && path === '/stores') {
-      return { email: user.email, stores: userStores(user.id) };
+      return {
+        email: user.email, expiryWarningDays: user.expiry_warning_days, stores: userStores(user.id),
+      };
     }
     if (method === 'POST' && path === '/stores') {
       const name = label(body.name, 'bodnavn');

@@ -35,7 +35,15 @@ test('shared inventory, soonest expiry, retries, stock minimum and shared lists'
   await call('/join', member, { code: invite.code });
   await call('/join', outsider, { code: invite.code }, 404);
   await call(prefix + '/invite', member, {}, 403);
-  assert.deepEqual((await call('/stores', member)).stores.map((s) => s.name), ['Matboden']);
+  const memberStores = await call('/stores', member);
+  assert.deepEqual(memberStores.stores.map((s) => s.name), ['Matboden']);
+  assert.equal(memberStores.expiryWarningDays, 10);
+  await call('/profile/expiry-warning', member, { days: -1 }, 400);
+  await call('/profile/expiry-warning', null, { days: 3 }, 401);
+  assert.deepEqual(await call('/profile/expiry-warning', member, { days: 3 }), { expiryWarningDays: 3 });
+  const memberOther = (await call('/login', null, { email: 'medlem@example.net', password })).token;
+  assert.equal((await call('/stores', memberOther)).expiryWarningDays, 3);
+  assert.equal((await call('/stores', owner)).expiryWarningDays, 10);
 
   const barcode = '012345678901';
   const ean = '0' + barcode;

@@ -10,9 +10,14 @@ class _HomeApi extends MatbodApi {
   final withdrawals = <Json>[];
   final products = <Json>[];
   final batches = <Json>[];
+  int expiryWarningDays = 10;
 
   @override
   Future<Json> post(String path, [Json body = const {}]) async {
+    if (path == '/profile/expiry-warning') {
+      expiryWarningDays = body['days'] as int;
+      return {'expiryWarningDays': expiryWarningDays};
+    }
     if (path == '/stores/1/stock/take') {
       withdrawals.add(body);
       final product = products.singleWhere(
@@ -43,6 +48,7 @@ class _HomeApi extends MatbodApi {
   Future<Json> get(String path) async => switch (path) {
     '/stores' => {
       'email': 'test@example.org',
+      'expiryWarningDays': expiryWarningDays,
       'stores': [
         {'id': 1, 'name': 'Demobod', 'owner': 1},
       ],
@@ -59,6 +65,60 @@ class _HomeApi extends MatbodApi {
 }
 
 void main() {
+  testWidgets('inventory search matches name and barcode prefixes', (
+    tester,
+  ) async {
+    final api = _HomeApi();
+    api.products.addAll([
+      {
+        'id': 1,
+        'name': 'Appelsin',
+        'quantity': 1,
+        'minimum': 0,
+        'barcode': '4012345678901',
+      },
+      {
+        'id': 2,
+        'name': 'Artisjokk',
+        'quantity': 1,
+        'minimum': 0,
+        'barcode': '0036000291452',
+      },
+      {
+        'id': 3,
+        'name': 'Melk',
+        'quantity': 1,
+        'minimum': 0,
+        'barcode': '7030000000000',
+      },
+    ]);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: HomePage(api: api, onLogout: ({bool revoke = true}) async {}),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final search = find.byKey(const ValueKey('product-search'));
+    await tester.enterText(search, 'a');
+    await tester.pump();
+    expect(find.text('Appelsin'), findsOneWidget);
+    expect(find.text('Artisjokk'), findsOneWidget);
+    expect(find.text('Melk'), findsNothing);
+    await tester.enterText(search, 'Ar');
+    await tester.pump();
+    expect(find.text('Appelsin'), findsNothing);
+    expect(find.text('Artisjokk'), findsOneWidget);
+    await tester.enterText(search, '40');
+    await tester.pump();
+    expect(find.text('Appelsin'), findsOneWidget);
+    expect(find.text('Artisjokk'), findsNothing);
+    await tester.enterText(search, '036000291452');
+    await tester.pump();
+    expect(find.text('Artisjokk'), findsOneWidget);
+    expect(find.text('Appelsin'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('quick scan asks before changing stock and hides take at zero', (
     tester,
   ) async {
@@ -198,7 +258,7 @@ void main() {
     String date(int days) =>
         today.add(Duration(days: days)).toIso8601String().split('T').first;
     api.products.add({'id': 1, 'name': 'Melk', 'quantity': 3, 'minimum': 0});
-    for (final (id, days, ignored) in [(1, -1, 0), (2, 7, 0), (3, 8, 0)]) {
+    for (final (id, days, ignored) in [(1, -1, 0), (2, 10, 0), (3, 11, 0)]) {
       api.batches.add({
         'id': id,
         'productId': 1,
@@ -214,7 +274,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     final expired = find.text('Utgått på dato · ${displayDate(date(-1))}');
-    final soon = find.text('Går snart ut · ${displayDate(date(7))}');
+    final soon = find.text('Går snart ut · ${displayDate(date(10))}');
     expect(expired, findsOneWidget);
     expect(soon, findsOneWidget);
     await tester.tap(find.text('Melk'));
@@ -229,6 +289,26 @@ void main() {
     await tester.tap(option);
     await tester.pumpAndSettle();
     expect(expired, findsOneWidget);
+    final navigation = find.byType(NavigationBar);
+    await tester.tap(
+      find.descendant(of: navigation, matching: find.text('Husstand')),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Innstillinger'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Dager før utløpsdato'),
+      '9',
+    );
+    await tester.tap(find.text('Lagre'));
+    await tester.pumpAndSettle();
+    expect(api.expiryWarningDays, 9);
+    await tester.tap(
+      find.descendant(of: navigation, matching: find.text('Bod')),
+    );
+    await tester.pumpAndSettle();
+    expect(expired, findsOneWidget);
+    expect(soon, findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 }
