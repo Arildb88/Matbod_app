@@ -616,6 +616,15 @@ test('manual items can be added without barcodes and taken out by product ID', a
   assert.deepEqual(await call(prefix + '/stock/take', token, take), result);
   snapshot = await call(prefix + '/snapshot', token);
   assert.equal(snapshot.products[0].quantity, 2);
-  const other = await call('/stores', token, { name: 'Annen bod' });
-  await call('/stores/' + other.id + '/stock/take', token, take, 404);
+  const other = await call('/stores', token, { name: 'Vaskerom' });
+  const otherPath = '/stores/' + other.id;
+  await call(otherPath + '/stock/take', token, take, 404);
+  await call(otherPath + '/stock/add', token, {
+    name: 'Vaskemiddel', operationKey: 'manual-other', quantity: 1, minimum: 2,
+  });
+  const otherSnapshot = await call(otherPath + '/snapshot', token);
+  assert.deepEqual(otherSnapshot.products.map((item) => item.name), ['Vaskemiddel']);
+  assert.equal(otherSnapshot.batches[0].expiresOn, null);
+  assert.equal(otherSnapshot.lowStock[0].quantity, 1);
+  assert.deepEqual((await call(prefix + '/snapshot', token)).products.map((item) => item.name), ['Hjemmelaget suppe']);
 });

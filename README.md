@@ -1,6 +1,6 @@
 # Matbod
 
-Android-prototype for en delt matbod med strekkodeskanning, utløpsdatoer og handlelister. Flutter-prosjektet har også et iOS-mål.
+Matbod holder oversikt over matvarer og andre ting du lagrer, med delte boder, strekkodeskanning, datovarsler og handlelister. Du kan for eksempel ha én bod for tørrvarer, én for vaskemidler og én for verktøy. Strekkode og utløpsdato er valgfrie ved manuell registrering.
 
 ## Start serveren
 
@@ -85,7 +85,7 @@ Appen åpner en eventuell offentlig personvernerklæring som er satt i `MATBOD_P
 
 ## Varenavn fra strekkode
 
-Ved innlegging bruker Matbod først varenavnet som allerede er lagret i boden. For nye strekkoder kan serveren foreslå navn fra [Open Food Facts](https://world.openfoodfacts.org/), med norske navn først når de finnes. Forslaget kan redigeres. Eksternt oppslag sender bare strekkoden og Matbods User-Agent. Manglende dekning eller brudd i nettforbindelsen kan håndteres med manuell registrering. Kontroller utløpsdatoen på pakken, siden oppslaget gir produktnavnet.
+Ved innlegging bruker Matbod først varenavnet som allerede er lagret i boden. For nye strekkoder kan serveren foreslå navn fra [Open Food Facts](https://world.openfoodfacts.org/), med norske navn først når de finnes. Forslaget kan redigeres. Hvis en strekkode mangler katalogtreff, kan du beholde koden og fylle inn varenavnet selv. Eksternt oppslag sender bare strekkoden og Matbods User-Agent. Utløpsdato legges inn ved behov.
 
 ## Varebilder og bildemoderering
 
