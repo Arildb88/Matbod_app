@@ -663,3 +663,37 @@ test('deleting a stocked product clears its batches and restock entry without de
   await call(prefix + '/stock/delete', token, request);
   assert.equal((await snapshot()).products[0].quantity, 2);
 });
+
+test('automatic shopping entries can be dismissed and restored without deleting pantry stock', async (t) => {
+  const call = await startTestServer(t);
+  const { token } = await call('/register', null, { email: 'restock@example.net', password: 'restock-password' });
+  const { id } = await call('/stores', token, { name: 'Matbod' });
+  const path = '/stores/' + id;
+  const snapshot = () => call(path + '/snapshot', token);
+  const add = (operationKey) => call(path + '/stock/add', token, {
+    barcode: '1234', operationKey, name: 'Kaffe', quantity: 2, minimum: 6,
+  });
+  await add('first');
+  const before = await snapshot();
+  const request = { id: before.products[0].id, quantity: 4 };
+  const update = (change, status = 200) => call(path + '/restock', token, { ...request, ...change }, status);
+  await update({ checked: true });
+  await update({ dismissed: true, quantity: 1 }, 409);
+  await update({ dismissed: true });
+  let after = await snapshot();
+  assert.deepEqual(after.lowStock, []);
+  assert.equal(after.products[0].quantity, 2);
+  assert.equal(after.products[0].minimum, 6);
+  assert.equal(after.products[0].restockDismissed, 1);
+  await update({ checked: false });
+  assert.deepEqual((await snapshot()).lowStock, []);
+  await update({ dismissed: false });
+  assert.deepEqual((await snapshot()).lowStock, [
+    { productId: request.id, name: 'Kaffe', quantity: 4, checked: 0 },
+  ]);
+  await update({ dismissed: true });
+  await add('new-stock');
+  after = await snapshot();
+  assert.equal(after.products[0].restockDismissed, 0);
+  assert.equal(after.lowStock[0].quantity, 2);
+});

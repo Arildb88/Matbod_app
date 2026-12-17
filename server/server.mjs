@@ -213,6 +213,9 @@ export function createMatbod({ database = ':memory:', env = process.env, exchang
     if (!all('PRAGMA table_info(users)').some((column) => column.name === 'expiry_warning_days')) {
       db.exec('ALTER TABLE users ADD COLUMN expiry_warning_days INTEGER NOT NULL DEFAULT 10');
     }
+    if (!all('PRAGMA table_info(restock_checks)').some((column) => column.name === 'dismissed')) {
+      db.exec('ALTER TABLE restock_checks ADD COLUMN dismissed INTEGER NOT NULL DEFAULT 0');
+    }
   });
 
   function addMember(storeId, userId) {
@@ -247,7 +250,8 @@ export function createMatbod({ database = ':memory:', env = process.env, exchang
   function snapshot(storeId, userId) {
     const products = all(`
       SELECT p.id, p.barcode, p.name, p.minimum, COALESCE(SUM(b.quantity), 0) AS quantity,
-        c.product_id IS NOT NULL AS restockChecked
+        COALESCE(c.dismissed = 0, 0) AS restockChecked,
+        COALESCE(c.dismissed, 0) AS restockDismissed
       FROM products p LEFT JOIN batches b ON b.product_id = p.id
       LEFT JOIN restock_checks c ON c.product_id = p.id
       WHERE p.store_id = ? GROUP BY p.id ORDER BY p.name COLLATE NOCASE, p.id
@@ -274,7 +278,7 @@ export function createMatbod({ database = ':memory:', env = process.env, exchang
       batches,
       lists,
       items,
-      lowStock: products.filter((p) => p.quantity < p.minimum).map((p) => ({
+      lowStock: products.filter((p) => p.quantity < p.minimum && !p.restockDismissed).map((p) => ({
         productId: p.id, name: p.name, quantity: p.minimum - p.quantity, checked: p.restockChecked,
       })),
     };
@@ -907,7 +911,11 @@ export function createMatbod({ database = ':memory:', env = process.env, exchang
       }
       case 'restock': {
         const productId = countId(body.id);
-        if (typeof body.checked !== 'boolean') throw new HttpError(400, 'Ugyldig avkryssing.');
+        if (body.dismissed !== undefined
+          ? typeof body.dismissed !== 'boolean'
+          : typeof body.checked !== 'boolean') {
+          throw new HttpError(400, 'Ugyldig endring av handlelisten.');
+        }
         return transaction(() => {
           const product = get(`
             SELECT p.minimum - COALESCE(SUM(b.quantity), 0) AS missing
@@ -920,8 +928,18 @@ export function createMatbod({ database = ':memory:', env = process.env, exchang
           if (product.missing !== body.quantity) {
             throw new HttpError(409, 'Antallet har endret seg. Prøv igjen.');
           }
-          if (body.checked) run('INSERT OR IGNORE INTO restock_checks VALUES (?)', productId);
-          else run('DELETE FROM restock_checks WHERE product_id = ?', productId);
+          if (body.dismissed === true) {
+            run(`
+              INSERT INTO restock_checks (product_id, dismissed) VALUES (?, 1)
+              ON CONFLICT (product_id) DO UPDATE SET dismissed = 1
+            `, productId);
+          } else if (body.dismissed === false) {
+            run('DELETE FROM restock_checks WHERE product_id = ? AND dismissed = 1', productId);
+          } else if (body.checked) {
+            run('INSERT OR IGNORE INTO restock_checks (product_id) VALUES (?)', productId);
+          } else {
+            run('DELETE FROM restock_checks WHERE product_id = ? AND dismissed = 0', productId);
+          }
           return {};
         });
       }

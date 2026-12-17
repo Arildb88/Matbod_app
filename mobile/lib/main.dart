@@ -1229,6 +1229,29 @@ class _HomePageState extends State<HomePage> {
     await _refresh();
   });
 
+  Future<void> _setRestockDismissed(
+    int productId,
+    int quantity,
+    bool dismissed,
+  ) => _write(() async {
+    try {
+      await widget.api.post('$_storePath/restock', {
+        'id': productId,
+        'quantity': quantity,
+        'dismissed': dismissed,
+      });
+    } finally {
+      await _refresh();
+    }
+    if (mounted) {
+      _notify(
+        dismissed
+            ? 'Fjernet fra handlelisten.'
+            : 'Lagt tilbake på handlelisten.',
+      );
+    }
+  });
+
   Widget _errorNotice() => Card(
     color: Theme.of(context).colorScheme.errorContainer,
     child: ListTile(
@@ -1389,10 +1412,7 @@ class _HomePageState extends State<HomePage> {
       ...other,
       if (outOfStock.isNotEmpty) ...[
         const SizedBox(height: 16),
-        Text(
-          'Utsolgt · automatisk på handlelisten',
-          style: Theme.of(context).textTheme.titleMedium,
-        ),
+        Text('Utsolgt', style: Theme.of(context).textTheme.titleMedium),
         ...outOfStock,
       ],
     ]);
@@ -1489,6 +1509,7 @@ class _HomePageState extends State<HomePage> {
     final quantity = product['quantity'] as int;
     final minimum = product['minimum'] as int;
     final low = quantity < minimum;
+    final restockDismissed = low && product['restockDismissed'] == 1;
     return Card(
       key: ValueKey(product['id']),
       clipBehavior: Clip.antiAlias,
@@ -1498,6 +1519,7 @@ class _HomePageState extends State<HomePage> {
         leading: ProductThumbnail(
           api: widget.api,
           imageId: imageId ?? privateImageId,
+          showSource: true,
           cacheUpload: product['imageOrigin'] == 'upload',
           productId: productId,
           catalogPath: findCatalogImage
@@ -1522,8 +1544,14 @@ class _HomePageState extends State<HomePage> {
                   ? '$quantity stk · under minimum ($minimum)'
                   : '$quantity stk',
             ),
-            if (quantity == 0 && product['restockChecked'] == 1)
-              const Text('Krysset av i handlelisten'),
+            if (restockDismissed)
+              const Text('Fjernet fra handlelisten')
+            else if (quantity == 0 && low)
+              Text(
+                product['restockChecked'] == 1
+                    ? 'Krysset av i handlelisten'
+                    : 'Automatisk på handlelisten',
+              ),
             if (firstDate != null) _dateLabel(firstDate, warning),
             if (nextDate != null)
               _dateLabel(
@@ -1533,22 +1561,15 @@ class _HomePageState extends State<HomePage> {
           ],
         ),
         children: [
-          if (imageId != null) ...[
-            ProductThumbnail(
-              api: widget.api,
-              imageId: imageId,
-              cacheUpload: product['imageOrigin'] == 'upload',
-              size: 88,
-              showSource: true,
-            ),
+          if (imageId != null)
             ListTile(
               leading: const Icon(Icons.flag_outlined),
               title: const Text('Upassende eller feil bilde'),
               onTap: _writing
                   ? null
                   : () => _reportProductImage(productId, imageId),
-            ),
-          ] else if (pending)
+            )
+          else if (pending)
             ListTile(
               leading: const Icon(Icons.hourglass_empty),
               title: Text(
@@ -1609,6 +1630,18 @@ class _HomePageState extends State<HomePage> {
             enabled: !_writing,
             onTap: () => _minimum(product),
           ),
+          if (restockDismissed)
+            ListTile(
+              leading: const Icon(Icons.add_shopping_cart_outlined),
+              title: const Text('Legg tilbake på handlelisten'),
+              onTap: _writing
+                  ? null
+                  : () => _setRestockDismissed(
+                      productId,
+                      minimum - quantity,
+                      false,
+                    ),
+            ),
         ],
       ),
     );
@@ -1703,31 +1736,49 @@ class _HomePageState extends State<HomePage> {
         for (final item in _pantry.lowStock)
           Card(
             color: const Color(0xFFE6F1E6),
-            child: CheckboxListTile(
-              controlAffinity: ListTileControlAffinity.leading,
-              title: Text(
-                item['name'] as String,
-                style: TextStyle(
-                  decoration: item['checked'] == 1
-                      ? TextDecoration.lineThrough
-                      : null,
+            child: Row(
+              children: [
+                Expanded(
+                  child: CheckboxListTile(
+                    controlAffinity: ListTileControlAffinity.leading,
+                    title: Text(
+                      item['name'] as String,
+                      style: TextStyle(
+                        decoration: item['checked'] == 1
+                            ? TextDecoration.lineThrough
+                            : null,
+                      ),
+                    ),
+                    subtitle: Text('${item['quantity']} stk til påfyll'),
+                    value: item['checked'] == 1,
+                    onChanged: _writing
+                        ? null
+                        : (checked) => _write(() async {
+                            try {
+                              await widget.api.post('$_storePath/restock', {
+                                'id': item['productId'],
+                                'quantity': item['quantity'],
+                                'checked': checked,
+                              });
+                            } finally {
+                              await _refresh();
+                            }
+                          }),
+                  ),
                 ),
-              ),
-              subtitle: Text('${item['quantity']} stk til påfyll'),
-              value: item['checked'] == 1,
-              onChanged: _writing
-                  ? null
-                  : (checked) => _write(() async {
-                      try {
-                        await widget.api.post('$_storePath/restock', {
-                          'id': item['productId'],
-                          'quantity': item['quantity'],
-                          'checked': checked,
-                        });
-                      } finally {
-                        await _refresh();
-                      }
-                    }),
+                IconButton(
+                  icon: const Icon(Icons.close),
+                  tooltip: 'Fjern ${item['name']} fra handlelisten',
+                  onPressed: _writing
+                      ? null
+                      : () => _setRestockDismissed(
+                          item['productId'] as int,
+                          item['quantity'] as int,
+                          true,
+                        ),
+                ),
+                const SizedBox(width: 6),
+              ],
             ),
           ),
         const SizedBox(height: 12),
@@ -1769,7 +1820,7 @@ class _HomePageState extends State<HomePage> {
               ),
               IconButton(
                 icon: const Icon(Icons.close),
-                tooltip: 'Fjern ${item['name']}',
+                tooltip: 'Fjern ${item['name']} fra handlelisten',
                 onPressed: _writing
                     ? null
                     : () => _updateItem(item['id'] as int, {'remove': true}),

@@ -185,15 +185,36 @@ class _ProductThumbnailState extends State<ProductThumbnail> {
         child: ClipRRect(borderRadius: BorderRadius.circular(6), child: image),
       );
       if (!widget.showSource || url == null) return thumbnail;
-      return Column(
-        children: [
-          thumbnail,
-          TextButton(
-            onPressed: () =>
-                launchUrl(Uri.parse('https://world.openfoodfacts.org/')),
-            child: const Text('Open Food Facts · CC BY-SA'),
+      return Semantics(
+        button: true,
+        label: 'Bildekilde',
+        child: Tooltip(
+          message: 'Bildekilde',
+          child: InkWell(
+            borderRadius: BorderRadius.circular(6),
+            onTap: () => showDialog<void>(
+              context: context,
+              builder: (context) => AlertDialog(
+                title: const Text('Bildekilde'),
+                content: const Text('Open Food Facts · CC BY-SA'),
+                actions: [
+                  TextButton(
+                    onPressed: () => launchUrl(
+                      Uri.parse(url),
+                      mode: LaunchMode.externalApplication,
+                    ),
+                    child: const Text('Åpne originalbildet'),
+                  ),
+                  TextButton(
+                    onPressed: () => Navigator.pop(context),
+                    child: const Text('Lukk'),
+                  ),
+                ],
+              ),
+            ),
+            child: thumbnail,
           ),
-        ],
+        ),
       );
     },
   );

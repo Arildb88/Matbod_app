@@ -94,7 +94,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    final heading = find.text('Utsolgt · automatisk på handlelisten');
+    final heading = find.text('Utsolgt');
     expect(find.text('Appelsin'), findsNothing);
     expect(find.text('Melk'), findsOneWidget);
     expect(find.text('Kaffe'), findsOneWidget);
