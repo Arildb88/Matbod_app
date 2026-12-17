@@ -51,7 +51,7 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(
           home: ScannerPage(
-            taking: true,
+            mode: ScanMode.take,
             source: ScanSource.external,
             onScan: (_, code) async {
               scanned.add(code);

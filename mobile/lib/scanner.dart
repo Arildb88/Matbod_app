@@ -10,15 +10,17 @@ import 'scanner_focus.dart'
 
 enum ScanSource { camera, external }
 
+enum ScanMode { add, take, choose }
+
 class ScannerPage extends StatefulWidget {
   const ScannerPage({
     super.key,
-    required this.taking,
+    required this.mode,
     required this.source,
     required this.onScan,
   });
 
-  final bool taking;
+  final ScanMode mode;
   final ScanSource source;
   final Future<String?> Function(BuildContext context, String barcode) onScan;
 
@@ -83,7 +85,7 @@ class _ScannerPageState extends State<ScannerPage> {
       _setMessage('Ugyldig strekkode.', error: true);
       return;
     }
-    if (!widget.taking && _handling) return;
+    if (widget.mode != ScanMode.take && _handling) return;
     if (_queue.length >= 30) {
       _setMessage('Vent til pågående skann er ferdige.', error: true);
       return;
@@ -227,7 +229,11 @@ class _ScannerPageState extends State<ScannerPage> {
   Widget build(BuildContext context) {
     final camera = _camera;
     final colors = Theme.of(context).colorScheme;
-    final action = widget.taking ? 'Ta ut vare' : 'Legg inn vare';
+    final action = switch (widget.mode) {
+      ScanMode.add => 'Legg inn vare',
+      ScanMode.take => 'Ta ut vare',
+      ScanMode.choose => 'Skann vare',
+    };
     return PopScope(
       canPop: !_handling,
       child: Scaffold(
@@ -356,11 +362,14 @@ class _ScannerPageState extends State<ScannerPage> {
                     child: Text('Leter etter strekkode i kamerabildet …'),
                   ),
                 const SizedBox(height: 16),
-                Text(
-                  widget.taking
-                      ? 'Ett skann tar ut én enhet med tidligste utløpsdato.'
-                      : 'Skann strekkoden for å registrere antall og utløpsdato.',
-                ),
+                Text(switch (widget.mode) {
+                  ScanMode.add =>
+                    'Skann strekkoden for å registrere antall og utløpsdato.',
+                  ScanMode.take =>
+                    'Ett skann tar ut én enhet med tidligste utløpsdato.',
+                  ScanMode.choose =>
+                    'Skann strekkoden for å velge hva du vil gjøre med varen.',
+                }),
                 if (_handling) ...[
                   const SizedBox(height: 16),
                   const LinearProgressIndicator(),

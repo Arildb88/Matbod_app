@@ -7,11 +7,20 @@ class _HomeApi extends MatbodApi {
   _HomeApi() : super(Uri.parse('https://matbod.example.org'));
 
   final additions = <Json>[];
+  final withdrawals = <Json>[];
   final products = <Json>[];
   final batches = <Json>[];
 
   @override
   Future<Json> post(String path, [Json body = const {}]) async {
+    if (path == '/stores/1/stock/take') {
+      withdrawals.add(body);
+      final product = products.singleWhere(
+        (p) => p['barcode'] == body['barcode'],
+      );
+      product['quantity'] = (product['quantity'] as int) - 1;
+      return {'name': product['name'], 'quantity': 1};
+    }
     if (path == '/stores/1/stock/ignore-expiry') {
       final batch = batches.singleWhere(
         (batch) => batch['id'] == body['batchId'],
@@ -21,7 +30,13 @@ class _HomeApi extends MatbodApi {
     }
     expect(path, '/stores/1/stock/add');
     additions.add(body);
-    return {'name': body['name'], 'quantity': body['quantity']};
+    final product = products
+        .where((p) => p['barcode'] == body['barcode'])
+        .firstOrNull;
+    return {
+      'name': body['name'] ?? product?['name'],
+      'quantity': body['quantity'],
+    };
   }
 
   @override
@@ -44,6 +59,60 @@ class _HomeApi extends MatbodApi {
 }
 
 void main() {
+  testWidgets('quick scan asks before changing stock and hides take at zero', (
+    tester,
+  ) async {
+    const barcode = '4006381333931';
+    final api = _HomeApi();
+    api.products.add({
+      'id': 1,
+      'name': 'Melk',
+      'quantity': 1,
+      'minimum': 0,
+      'barcode': barcode,
+    });
+    await tester.pumpWidget(
+      MaterialApp(
+        home: HomePage(api: api, onLogout: ({bool revoke = true}) async {}),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Skann vare'));
+    await tester.pumpAndSettle();
+    final input = find.widgetWithText(TextField, 'Inndata fra skanner');
+    final dialog = find.byType(AlertDialog);
+    final take = find.descendant(of: dialog, matching: find.text('Ta ut én'));
+    final add = find.descendant(of: dialog, matching: find.text('Legg inn'));
+
+    Future<void> scan() async {
+      await tester.enterText(input, barcode);
+      await tester.pump(const Duration(milliseconds: 450));
+      await tester.pumpAndSettle();
+    }
+
+    await scan();
+    expect(take, findsOneWidget);
+    expect(add, findsOneWidget);
+    expect(api.withdrawals, isEmpty);
+    expect(api.additions, isEmpty);
+    await tester.tap(take);
+    await tester.pumpAndSettle();
+    expect(api.withdrawals.single['barcode'], barcode);
+
+    await scan();
+    expect(take, findsNothing);
+    expect(add, findsOneWidget);
+    await tester.tap(add);
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(TextFormField, 'Antall'), findsOneWidget);
+    expect(find.text('Velg utløpsdato'), findsOneWidget);
+    await tester.tap(add);
+    await tester.pumpAndSettle();
+    expect(api.additions.single['barcode'], barcode);
+    expect(api.additions.single['quantity'], 1);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('the Matbod title opens Bod from both other tabs', (
     tester,
   ) async {

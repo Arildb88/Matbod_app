@@ -627,8 +627,8 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  Future<void> _scan(bool taking) async {
-    final source = await showModalBottomSheet<_StockInput>(
+  Future<_StockInput?> _chooseScanSource(ScanMode mode) {
+    return showModalBottomSheet<_StockInput>(
       context: context,
       showDragHandle: true,
       builder: (context) => SafeArea(
@@ -648,7 +648,7 @@ class _HomePageState extends State<HomePage> {
                 subtitle: const Text('Bluetooth eller USB i tastaturmodus'),
                 onTap: () => Navigator.pop(context, _StockInput.external),
               ),
-              if (!taking)
+              if (mode == ScanMode.add)
                 ListTile(
                   leading: const Icon(Icons.edit_outlined),
                   title: const Text('Registrer manuelt'),
@@ -659,6 +659,12 @@ class _HomePageState extends State<HomePage> {
         ),
       ),
     );
+  }
+
+  Future<void> _scan(ScanMode mode) async {
+    final source = mode == ScanMode.choose
+        ? _StockInput.external
+        : await _chooseScanSource(mode);
     if (!mounted || source == null || _store == null) return;
     final path = _storePath;
     if (source == _StockInput.manual) {
@@ -674,12 +680,12 @@ class _HomePageState extends State<HomePage> {
     await Navigator.of(context).push<void>(
       MaterialPageRoute(
         builder: (_) => ScannerPage(
-          taking: taking,
+          mode: mode,
           source: source == _StockInput.camera
               ? ScanSource.camera
               : ScanSource.external,
           onScan: (context, barcode) =>
-              _registerScan(context, path, barcode, taking),
+              _registerScan(context, path, barcode, mode),
         ),
       ),
     );
@@ -689,41 +695,73 @@ class _HomePageState extends State<HomePage> {
     BuildContext context,
     String path,
     String barcode,
-    bool taking,
+    ScanMode mode,
   ) async {
     final request = <String, dynamic>{'barcode': barcode};
-    if (!taking) {
-      var existing = _pantry.products
-          .where((p) => p['barcode'] == barcode)
-          .firstOrNull;
-      String? suggestedName;
-      if (existing == null) {
-        try {
-          final lookup = await widget.api.lookupProduct(path, barcode);
-          if (lookup['name'] case final String name) {
-            if (lookup['source'] == 'matbod') {
-              existing = {'name': name};
-            } else if (lookup['source'] == 'open-food-facts') {
-              suggestedName = name;
-            }
-          }
-        } on ApiError {
-          // Manuell registrering fungerer også uten et katalogtreff.
-        }
-      }
-      if (!context.mounted) return null;
-      final details = await showDialog<Json>(
+    if (mode == ScanMode.take) return _moveStock(path, request, taking: true);
+
+    final products = mode == ScanMode.choose
+        ? rows(await widget.api.get('$path/snapshot'), 'products')
+        : _pantry.products;
+    if (!context.mounted) return null;
+    var existing = products.where((p) => p['barcode'] == barcode).firstOrNull;
+    if (mode == ScanMode.choose) {
+      final quantity = existing?['quantity'] as int? ?? 0;
+      final choice = await showDialog<ScanMode>(
         context: context,
-        builder: (_) => _AddBatchDialog(
-          barcode: barcode,
-          product: existing,
-          suggestedName: suggestedName,
+        builder: (context) => AlertDialog(
+          title: Text(existing?['name'] as String? ?? 'Skannet vare'),
+          content: Text('Strekkode $barcode\n$quantity stk på lager'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Avbryt'),
+            ),
+            if (quantity > 0)
+              OutlinedButton(
+                onPressed: () => Navigator.pop(context, ScanMode.take),
+                child: const Text('Ta ut én'),
+              ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, ScanMode.add),
+              child: const Text('Legg inn'),
+            ),
+          ],
         ),
       );
-      if (details == null) return null;
-      request.addAll(details);
+      if (choice == null || !context.mounted) return null;
+      if (choice == ScanMode.take) {
+        return _moveStock(path, request, taking: true);
+      }
     }
-    return _moveStock(path, request, taking: taking);
+
+    String? suggestedName;
+    if (existing == null) {
+      try {
+        final lookup = await widget.api.lookupProduct(path, barcode);
+        if (lookup['name'] case final String name) {
+          if (lookup['source'] == 'matbod') {
+            existing = {'name': name};
+          } else if (lookup['source'] == 'open-food-facts') {
+            suggestedName = name;
+          }
+        }
+      } on ApiError {
+        // Manuell registrering fungerer også uten et katalogtreff.
+      }
+    }
+    if (!context.mounted) return null;
+    final details = await showDialog<Json>(
+      context: context,
+      builder: (_) => _AddBatchDialog(
+        barcode: barcode,
+        product: existing,
+        suggestedName: suggestedName,
+      ),
+    );
+    if (details == null) return null;
+    request.addAll(details);
+    return _moveStock(path, request, taking: false);
   }
 
   Future<String> _moveStock(
@@ -897,7 +935,7 @@ class _HomePageState extends State<HomePage> {
         children: [
           Expanded(
             child: FilledButton.icon(
-              onPressed: () => _scan(false),
+              onPressed: () => _scan(ScanMode.add),
               icon: const Icon(Icons.add),
               label: const Text('Legg inn'),
             ),
@@ -905,12 +943,18 @@ class _HomePageState extends State<HomePage> {
           const SizedBox(width: 10),
           Expanded(
             child: OutlinedButton.icon(
-              onPressed: () => _scan(true),
+              onPressed: () => _scan(ScanMode.take),
               icon: const Icon(Icons.remove),
               label: const Text('Ta ut'),
             ),
           ),
         ],
+      ),
+      const SizedBox(height: 8),
+      OutlinedButton.icon(
+        onPressed: () => _scan(ScanMode.choose),
+        icon: const Icon(Icons.barcode_reader),
+        label: const Text('Skann vare'),
       ),
       const SizedBox(height: 18),
       Text('Varer', style: Theme.of(context).textTheme.titleLarge),
