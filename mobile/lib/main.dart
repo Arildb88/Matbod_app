@@ -1543,7 +1543,7 @@ class _HomePageState extends State<HomePage> {
             ),
             ListTile(
               leading: const Icon(Icons.flag_outlined),
-              title: const Text('Rapporter feil bilde'),
+              title: const Text('Upassende eller feil bilde'),
               onTap: _writing
                   ? null
                   : () => _reportProductImage(productId, imageId),
