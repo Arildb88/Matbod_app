@@ -12,7 +12,7 @@ enum ScanSource { camera, external }
 
 enum ScanMode { add, take, search }
 
-bool _isRetailBarcode(String code) {
+bool isRetailBarcode(String code) {
   if (!RegExp(r'^(?:\d{8}|\d{12,14})$').hasMatch(code)) return false;
   var sum = 0;
   for (var offset = 0; offset < code.length; offset++) {
@@ -71,7 +71,7 @@ class BarcodeKeyboardInput {
     _lastKey = event.timeStamp;
     if (_buffer.length <= 64) _buffer += char;
     _idle?.cancel();
-    if (_isRetailBarcode(_buffer)) {
+    if (isRetailBarcode(_buffer)) {
       _idle = Timer(const Duration(milliseconds: 400), () {
         final code = _buffer;
         clear();
@@ -212,7 +212,7 @@ class _ScannerPageState extends State<ScannerPage> {
   void _scheduleRetailCode(String raw) {
     _idle?.cancel();
     final code = raw.trim();
-    if (!_isRetailBarcode(code)) return;
+    if (!isRetailBarcode(code)) return;
     _idle = Timer(const Duration(milliseconds: 400), () {
       if (mounted && !_editing) _submitExternal(code);
     });

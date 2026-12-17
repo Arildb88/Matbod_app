@@ -609,7 +609,10 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage> {
   final _productSearch = TextEditingController();
+  final _searchFocus = FocusNode();
   late final _barcodeInput = BarcodeKeyboardInput(_receiveBarcode);
+  Timer? _searchScanTimer;
+  String? _exactBarcode;
   List<Json> _stores = [];
   Json? _store;
   Pantry _pantry = const Pantry.empty();
@@ -648,6 +651,8 @@ class _HomePageState extends State<HomePage> {
   void dispose() {
     if (_externalScanner) _setScannerListening(false);
     _poll?.cancel();
+    _searchScanTimer?.cancel();
+    _searchFocus.dispose();
     _productSearch.dispose();
     super.dispose();
   }
@@ -671,6 +676,7 @@ class _HomePageState extends State<HomePage> {
     } else {
       FocusManager.instance.removeEarlyKeyEventHandler(_handleBarcodeKey);
       _barcodeInput.clear();
+      _searchScanTimer?.cancel();
     }
   }
 
@@ -679,17 +685,19 @@ class _HomePageState extends State<HomePage> {
     if (mounted) setState(() => _setScannerListening(enabled));
   });
 
-  bool get _canReceiveBarcode {
+  bool get _canSearchBarcode {
     final lifecycle = WidgetsBinding.instance.lifecycleState;
-    if (!mounted ||
-        !_externalScanner ||
-        _store == null ||
-        _loading ||
-        _writing ||
-        (lifecycle != null && lifecycle != AppLifecycleState.resumed) ||
-        ModalRoute.of(context)?.isCurrent != true) {
-      return false;
-    }
+    return mounted &&
+        _store != null &&
+        !_loading &&
+        !_writing &&
+        (lifecycle == null || lifecycle == AppLifecycleState.resumed) &&
+        ModalRoute.of(context)?.isCurrent == true;
+  }
+
+  bool get _canReceiveBarcode {
+    if (!_externalScanner || !_canSearchBarcode) return false;
+    if (_searchFocus.hasFocus) return true;
     final focus = FocusManager.instance.primaryFocus?.context;
     return focus?.widget is! EditableText &&
         focus?.findAncestorWidgetOfExactType<EditableText>() == null;
@@ -707,6 +715,46 @@ class _HomePageState extends State<HomePage> {
 
   bool _receiveBarcode(String barcode) {
     if (!_canReceiveBarcode) return false;
+    if (_searchFocus.hasFocus && !_looksLikeBarcode(barcode)) return false;
+    return _searchBarcode(barcode);
+  }
+
+  bool _looksLikeBarcode(String barcode) =>
+      RegExp(r'^\d{6,14}$').hasMatch(barcode) ||
+      _pantry.products.any((product) => product['barcode'] == barcode);
+
+  void _clearProductSearch() {
+    _searchScanTimer?.cancel();
+    _barcodeInput.clear();
+    _exactBarcode = null;
+    _productSearch.clear();
+  }
+
+  void _onSearchChanged(String value) {
+    setState(() => _exactBarcode = null);
+    _searchScanTimer?.cancel();
+    // Some web scanners deliver the whole barcode as text input rather than keys.
+    if (!_externalScanner || !isRetailBarcode(value.trim())) return;
+    final barcode = normalizeBarcode(value);
+    _searchScanTimer = Timer(const Duration(milliseconds: 450), () {
+      if (_externalScanner &&
+          _searchFocus.hasFocus &&
+          _productSearch.text == value) {
+        _searchBarcode(barcode);
+      }
+    });
+  }
+
+  bool _searchBarcode(String barcode) {
+    if (!_canSearchBarcode) return false;
+    _searchScanTimer?.cancel();
+    _barcodeInput.clear();
+    FocusManager.instance.primaryFocus?.unfocus();
+    setState(() {
+      _exactBarcode = barcode;
+      _productSearch.text = barcode;
+      _tab = 0;
+    });
     final path = _storePath;
     unawaited(
       _write(() async {
@@ -764,7 +812,7 @@ class _HomePageState extends State<HomePage> {
       final store =
           stores.where((s) => s['id'] == selected).firstOrNull ??
           stores.firstOrNull;
-      if (store?['id'] != _store?['id']) _productSearch.clear();
+      if (store?['id'] != _store?['id']) _clearProductSearch();
       setState(() {
         _email = result['email'] as String;
         _imageAdmin = result['imageAdmin'] == true;
@@ -1031,8 +1079,7 @@ class _HomePageState extends State<HomePage> {
         ),
       ),
     );
-    if (!mounted || barcode == null) return;
-    setState(() => _productSearch.text = barcode);
+    if (mounted && barcode != null) _searchBarcode(barcode);
   }
 
   Future<String?> _addScanned(
@@ -1284,7 +1331,10 @@ class _HomePageState extends State<HomePage> {
     for (final product in visibleProducts) {
       final name = (product['name'] as String).toLowerCase();
       final barcode = (product['barcode'] as String? ?? '').toLowerCase();
-      if (!name.startsWith(query) && !_matchesBarcode(barcode, query)) {
+      final matches = _exactBarcode != null
+          ? product['barcode'] == _exactBarcode
+          : name.startsWith(query) || _matchesBarcode(barcode, query);
+      if (!matches) {
         continue;
       }
       final batches = batchesByProduct[product['id']] ?? const <Json>[];
@@ -1375,8 +1425,13 @@ class _HomePageState extends State<HomePage> {
       TextField(
         key: const ValueKey('product-search'),
         controller: _productSearch,
+        focusNode: _searchFocus,
         textInputAction: TextInputAction.search,
-        onChanged: (_) => setState(() {}),
+        onChanged: _onSearchChanged,
+        onSubmitted: (value) {
+          final barcode = normalizeBarcode(value);
+          if (_looksLikeBarcode(barcode)) _searchBarcode(barcode);
+        },
         decoration: InputDecoration(
           labelText: 'Varenavn eller strekkode',
           prefixIcon: const Icon(Icons.search),
@@ -1385,7 +1440,7 @@ class _HomePageState extends State<HomePage> {
             children: [
               if (_productSearch.text.isNotEmpty)
                 IconButton(
-                  onPressed: () => setState(_productSearch.clear),
+                  onPressed: () => setState(_clearProductSearch),
                   tooltip: 'Tøm søk',
                   icon: const Icon(Icons.clear),
                 ),

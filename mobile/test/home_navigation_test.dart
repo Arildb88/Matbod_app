@@ -248,23 +248,28 @@ void main() {
     expect(tester.widget<SwitchListTile>(scannerSwitch).value, isTrue);
     await openBod();
 
-    await tester.tap(find.byKey(const ValueKey('product-search')));
+    final search = find.byKey(
+      const ValueKey('product-search'),
+      skipOffstage: false,
+    );
+    await tester.enterText(search, 'Mel');
     await tester.pumpAndSettle();
-    await scan(withSuffix: false);
     expect(dialog, findsNothing);
-    FocusManager.instance.primaryFocus?.unfocus();
-    await tester.pumpAndSettle();
-
     await scan(withSuffix: false);
     expect(take, findsOneWidget);
     expect(add, findsOneWidget);
+    expect(tester.widget<TextField>(search).controller!.text, barcode);
+    expect(tester.widget<TextField>(search).focusNode!.hasFocus, isFalse);
     expect(api.withdrawals, isEmpty);
     expect(api.additions, isEmpty);
     await tester.tap(take);
     await tester.pumpAndSettle();
     expect(api.withdrawals.single['barcode'], barcode);
 
-    await scan();
+    await tester.enterText(search, '');
+    await tester.enterText(search, barcode);
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pumpAndSettle();
     expect(take, findsNothing);
     expect(add, findsOneWidget);
     await tester.tap(add);
