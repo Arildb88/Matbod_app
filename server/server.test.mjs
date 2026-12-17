@@ -152,7 +152,6 @@ test('shared pictures stay private pending approval and hide after distinct repo
     database,
     env: {
       MATBOD_IMAGE_AI_MODEL: 'test-model', MATBOD_IMAGE_AI_URL: 'http://ollama.test:11434',
-      MATBOD_IMAGE_AI_DELAY_SECONDS: '0',
     },
     screenImage: (_, __, signal) => {
       screenSignal = signal;
@@ -260,14 +259,16 @@ test('shared pictures stay private pending approval and hide after distinct repo
   assert.ok((await call('/product-images/' + replacement, other)).data);
 });
 
-test('manual approval skips Ollama during the default grace period', async (t) => {
+test('Ollama starts without an initial delay and can still be overridden', async (t) => {
   const folder = mkdtempSync(join(tmpdir(), 'matbod-image-grace-'));
   const database = join(folder, 'matbod.sqlite');
   let checks = 0;
+  let finish;
+  const decision = new Promise((resolve) => { finish = resolve; });
   const call = await startTestServer(t, {
     database,
     env: { MATBOD_IMAGE_AI_MODEL: 'test-model', MATBOD_IMAGE_AI_URL: 'http://ollama.test:11434' },
-    screenImage: async () => { checks++; return 'pass'; },
+    screenImage: () => { checks++; return decision; },
   });
   t.after(() => rmSync(folder, { recursive: true, force: true }));
   const owner = (await call('/register', null, { email: 'reviewer@example.net', password: 'image-test-password' })).token;
@@ -282,12 +283,14 @@ test('manual approval skips Ollama during the default grace period', async (t) =
     const product = (await call(path + '/snapshot', owner)).products[0];
     const data = execFileSync('magick', ['-size', '96x96', 'xc:orange', 'png:-']).toString('base64');
     await call(path + '/product-images/upload', owner, { productId: product.id, data });
-    const image = db.prepare('SELECT id, ai_next_at - created_at AS wait FROM product_images').get();
-    assert.equal(image.wait, 300000);
+    const image = db.prepare('SELECT id, ai_next_at AS next FROM product_images').get();
+    assert.equal(image.next, 0);
+    for (let attempt = 0; attempt < 30 && checks === 0; attempt++) await delay(10);
+    assert.equal(checks, 1);
     await call('/admin/product-images', owner, { imageId: image.id, action: 'approve' });
     assert.equal(db.prepare('SELECT ai_state FROM product_images WHERE id = ?').get(image.id).ai_state, 'skipped');
-    assert.equal(checks, 0);
   } finally {
+    finish('pass');
     db.close();
   }
 });

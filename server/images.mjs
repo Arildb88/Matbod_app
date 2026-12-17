@@ -1,8 +1,50 @@
 import { execFile } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 
 export const imageRequestLimit = 1_000_000;
 const maxOriginal = 700_000;
 const maxThumbnail = 64 * 1024;
+
+function hostCpu() {
+  try {
+    const line = readFileSync('/proc/stat', 'utf8').split('\n', 1)[0];
+    // Guest counters are already part of user and nice.
+    const ticks = line.trim().split(/\s+/).slice(1, 9).map(Number);
+    if (!line.startsWith('cpu ') || ticks.length !== 8 || ticks.some((value) => !Number.isFinite(value))) return null;
+    return {
+      total: ticks.reduce((a, b) => a + b, 0),
+      idle: ticks[3] + ticks[4],
+    };
+  } catch {
+    return null;
+  }
+}
+
+function cpuPercent(first, last) {
+  const total = last && first ? last.total - first.total : 0;
+  if (total <= 0) return null;
+  return Math.max(0, Math.min(100, 100 * (1 - (last.idle - first.idle) / total)));
+}
+
+function measureHostCpu() {
+  const first = hostCpu();
+  let previous = first;
+  let peak = null;
+  const timer = first && setInterval(() => {
+    const next = hostCpu();
+    const utilization = cpuPercent(previous, next);
+    if (utilization != null) peak = Math.max(peak ?? 0, utilization);
+    previous = next;
+  }, 1000);
+  timer?.unref();
+  return () => {
+    clearInterval(timer);
+    const average = first ? cpuPercent(first, hostCpu()) : null;
+    if (average == null) return '';
+    return ` · CPU hele serveren: ${average.toFixed(1)} % snitt` +
+      (peak == null ? '' : ` / ${peak.toFixed(1)} % høyeste 1 s`);
+  };
+}
 
 function thumbnail(input, format) {
   return new Promise((resolve, reject) => {
@@ -88,10 +130,12 @@ export function createImages({ db, get, all, run, transaction, HttpError, env, c
     }
   });
   const aiEnabled = Boolean(env.MATBOD_IMAGE_AI_URL && env.MATBOD_IMAGE_AI_MODEL);
-  const configuredDelay = Number(env.MATBOD_IMAGE_AI_DELAY_SECONDS?.trim() || 300);
-  const startDelay = Number.isInteger(configuredDelay) && configuredDelay >= 0 && configuredDelay <= 86400
-    ? configuredDelay * 1000 : 300_000;
-  if (!aiEnabled) run("UPDATE product_images SET ai_state = 'review' WHERE ai_state = 'queued'");
+  if (aiEnabled) {
+    // Remove the former initial delay from existing jobs; keep retry backoff.
+    run("UPDATE product_images SET ai_next_at = 0 WHERE ai_state = 'queued' AND ai_attempts = 0 AND ai_next_at > 0");
+  } else {
+    run("UPDATE product_images SET ai_state = 'review' WHERE ai_state = 'queued'");
+  }
   const admin = (userId) => isAppAdmin(userId) || Boolean(get('SELECT 1 FROM image_admins WHERE user_id = ?', userId));
   const key = (storeId, barcode) => barcode.startsWith('#manual:') ? `#store:${storeId}:${barcode}` : barcode;
   const pending = (productKey) => get("SELECT id FROM product_images WHERE product_key = ? AND status = 'pending'", productKey);
@@ -125,6 +169,8 @@ export function createImages({ db, get, all, run, transaction, HttpError, env, c
     const signal = AbortSignal.any([controller.signal, stopping.signal]);
     active = { id: job.id, controller };
     const started = performance.now();
+    const cpuSummary = measureHostCpu();
+    let outcome = 'fullført';
     try {
       const decision = await screen(Buffer.from(job.bytes), env, signal);
       if (signal.aborted) return;
@@ -135,8 +181,8 @@ export function createImages({ db, get, all, run, transaction, HttpError, env, c
           bytes = CASE WHEN ? THEN NULL ELSE bytes END
         WHERE id = ? AND status = 'pending' AND ai_state = 'queued'
       `, decision, Number(decision === 'pass'), Number(decision === 'block'), Number(decision === 'block'), job.id);
-      console.info(`Ollama-bildekontroll: ${((performance.now() - started) / 1000).toFixed(1)} s`);
     } catch {
+      outcome = 'feil';
       if (!signal.aborted) {
         run(`
           UPDATE product_images SET ai_attempts = ai_attempts + 1, ai_next_at = ?, ai_state = ?
@@ -144,6 +190,9 @@ export function createImages({ db, get, all, run, transaction, HttpError, env, c
         `, Date.now() + 120_000, job.ai_attempts >= 1 ? 'review' : 'queued', job.id);
       }
     } finally {
+      if (signal.aborted) outcome = 'avbrutt';
+      const duration = ((performance.now() - started) / 1000).toFixed(1);
+      console.info(`Ollama-bildekontroll: ${duration} s · ${outcome}${cpuSummary()}`);
       active = undefined;
       schedule();
     }
@@ -196,11 +245,10 @@ export function createImages({ db, get, all, run, transaction, HttpError, env, c
           throw new HttpError(404, 'Du har ikke tilgang til denne boden.');
         }
         checkSlot();
-        const now = Date.now();
         run(`
-          INSERT INTO product_images (product_key, name, submitted_by, status, origin, bytes, created_at, ai_state, ai_next_at)
-          VALUES (?, ?, ?, 'pending', 'upload', ?, ?, ?, ?)
-        `, productKey, product.name, userId, bytes, now, aiEnabled ? 'queued' : 'manual', now + startDelay);
+          INSERT INTO product_images (product_key, name, submitted_by, status, origin, bytes, created_at, ai_state)
+          VALUES (?, ?, ?, 'pending', 'upload', ?, ?, ?)
+        `, productKey, product.name, userId, bytes, Date.now(), aiEnabled ? 'queued' : 'manual');
       });
       schedule();
       return {};
