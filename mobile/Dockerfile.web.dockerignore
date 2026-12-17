@@ -1,0 +1,18 @@
+# Web build context is repository root; send only Flutter sources.
+**
+!mobile/
+!mobile/**
+mobile/.dart_tool/
+mobile/build/
+mobile/.git/
+mobile/.env
+mobile/.env.*
+mobile/android/
+mobile/ios/
+mobile/macos/
+mobile/windows/
+mobile/linux/
+mobile/test/
+mobile/**/*.jks
+mobile/**/*.keystore
+mobile/**/key.properties
