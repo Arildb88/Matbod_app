@@ -384,6 +384,28 @@ void main() {
       'Hjemmelaget suppe',
     );
     await tester.enterText(find.widgetWithText(TextFormField, 'Antall'), '3');
+    final today = DateTime.now();
+    String offsetDate(int months) {
+      final target = DateTime(today.year, today.month + months);
+      final lastDay = DateTime(target.year, target.month + 1, 0).day;
+      return displayDate(
+        DateTime(
+          target.year,
+          target.month,
+          today.day.clamp(1, lastDay),
+        ).toIso8601String().split('T').first,
+      );
+    }
+
+    for (final (label, months) in [('+6 måneder', 6), ('+1 år', 12)]) {
+      await tester.ensureVisible(find.text(label));
+      await tester.tap(find.text(label));
+      await tester.pumpAndSettle();
+      expect(find.text(offsetDate(months)), findsOneWidget);
+    }
+    await tester.ensureVisible(find.text('Fjern dato'));
+    await tester.tap(find.text('Fjern dato'));
+    await tester.pumpAndSettle();
     await tester.ensureVisible(find.text('Ignorer dato'));
     await tester.tap(find.text('Ignorer dato'));
     await tester.tap(

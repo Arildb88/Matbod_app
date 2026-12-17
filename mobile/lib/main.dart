@@ -2249,9 +2249,24 @@ class _AddBatchDialogState extends State<_AddBatchDialog> {
           : DatePickerEntryMode.calendar,
     );
     if (mounted && result != null) {
-      _operationKey = null;
-      setState(() => _date = result);
+      _setExpiryDate(result);
     }
+  }
+
+  void _setExpiryDate(DateTime? date) {
+    setState(() {
+      _operationKey = null;
+      _date = date;
+    });
+  }
+
+  void _setExpiryOffset(int months) {
+    final today = DateTime.now();
+    final target = DateUtils.addMonthsToMonthDate(today, months);
+    final lastDay = DateUtils.getDaysInMonth(target.year, target.month);
+    _setExpiryDate(
+      DateTime(target.year, target.month, today.day.clamp(1, lastDay)),
+    );
   }
 
   @override
@@ -2315,14 +2330,22 @@ class _AddBatchDialogState extends State<_AddBatchDialog> {
                       : displayDate(_date!.toIso8601String().split('T').first),
                 ),
               ),
+              Wrap(
+                spacing: 8,
+                children: [
+                  OutlinedButton(
+                    onPressed: _saving ? null : () => _setExpiryOffset(6),
+                    child: const Text('+6 måneder'),
+                  ),
+                  OutlinedButton(
+                    onPressed: _saving ? null : () => _setExpiryOffset(12),
+                    child: const Text('+1 år'),
+                  ),
+                ],
+              ),
               if (_date != null)
                 TextButton(
-                  onPressed: _saving
-                      ? null
-                      : () => setState(() {
-                          _operationKey = null;
-                          _date = null;
-                        }),
+                  onPressed: _saving ? null : () => _setExpiryDate(null),
                   child: const Text('Fjern dato'),
                 )
               else
