@@ -103,7 +103,7 @@ Last inn appen på nytt etter at tilgangen er gitt. I panelet kan du godkjenne n
 
 ### Valgfri Ollama-kontroll
 
-Køen ligger i SQLite og behandler ett bilde om gangen. Innsenderen kan se den komprimerte, private kopien mens jobben venter. Bilder som passerer, og bilder modellen er usikker på, vises i panelet til manuell godkjenning. En tydelig avvisning sletter selve bildet. Hvis modellen feiler to ganger, går bildet til manuell vurdering.
+Køen ligger i SQLite og behandler ett bilde om gangen. Innsenderen kan se den komprimerte, private kopien mens jobben venter. Ollama venter normalt fem minutter før det kan starte en ny kontroll. Godkjenn manuelt i panelet for å hoppe over en kontroll som venter, eller be om å avbryte en som pågår. Bilder som passerer, og bilder modellen er usikker på, vises i panelet til manuell godkjenning. En tydelig avvisning sletter selve bildet. Hvis modellen feiler to ganger, går bildet til manuell vurdering.
 
 Den valgfrie Docker-tjenesten kjører lokalt, uten offentlig port. På en liten server kan du prøve en lett synsmodell. Docker-tjenesten har som standard maks 2 GiB RAM og 1,5 CPU-kjerner. Det er et tak for containeren, ikke et mål på hvor mye modellen trenger. Du kan endre grensene i `.env` eller bruke en lokal Ollama-instans på en annen maskin.
 
@@ -112,6 +112,7 @@ For å bruke Docker-tjenesten, legg til i `.env`:
 ```dotenv
 MATBOD_IMAGE_AI_URL=http://ollama:11434
 MATBOD_IMAGE_AI_MODEL=moondream
+MATBOD_IMAGE_AI_DELAY_SECONDS=300
 ```
 
 Start Ollama, last ned modellen og bygg Matbod med den nye konfigurasjonen:
@@ -123,6 +124,8 @@ sudo docker compose up -d --build matbod matbod-web
 ```
 
 Hvis du bruker en eksisterende lokal Ollama-instans, oppgi adressen containeren kan nå og navnet på den installerte synsmodellen. La URL og modellnavn være tomme for manuell moderering.
+
+For å måle hvor lang tid en fullført kontroll bruker, se etter `Ollama-bildekontroll` i `sudo docker compose logs matbod`. Loggen måler selve forespørselen, inkludert eventuell innlasting av modellen, og utelater ventetiden i Matbod-køen.
 
 Ved direkte kjøring av serveren eller servertestene må ImageMagick 7 med kommandoen `magick` være installert. Docker-imaget inkluderer det.
 

@@ -291,6 +291,7 @@ class _ImageModerationPageState extends State<ImageModerationPage> {
       'pass' => 'Passert lokal AI-kontroll',
       'review' => 'Trenger manuell vurdering',
       'block' => 'Avvist av lokal AI-kontroll. Bildet er slettet.',
+      'skipped' => 'Godkjent manuelt før AI-kontroll',
       _ => null,
     };
     return Card(
@@ -313,11 +314,12 @@ class _ImageModerationPageState extends State<ImageModerationPage> {
             Wrap(
               spacing: 8,
               children: [
-                if (image['status'] == 'pending' &&
-                    image['aiState'] != 'queued')
+                if (image['status'] == 'pending')
                   FilledButton(
                     onPressed: _busy ? null : () => _moderate(id, 'approve'),
-                    child: const Text('Godkjenn'),
+                    child: Text(
+                      image['aiState'] == 'queued' ? 'Godkjenn nå' : 'Godkjenn',
+                    ),
                   ),
                 OutlinedButton(
                   onPressed: _busy ? null : () => _moderate(id, 'delete'),

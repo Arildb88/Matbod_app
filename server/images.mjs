@@ -88,6 +88,9 @@ export function createImages({ db, get, all, run, transaction, HttpError, env, c
     }
   });
   const aiEnabled = Boolean(env.MATBOD_IMAGE_AI_URL && env.MATBOD_IMAGE_AI_MODEL);
+  const configuredDelay = Number(env.MATBOD_IMAGE_AI_DELAY_SECONDS?.trim() || 300);
+  const startDelay = Number.isInteger(configuredDelay) && configuredDelay >= 0 && configuredDelay <= 86400
+    ? configuredDelay * 1000 : 300_000;
   if (!aiEnabled) run("UPDATE product_images SET ai_state = 'review' WHERE ai_state = 'queued'");
   const admin = (userId) => isAppAdmin(userId) || Boolean(get('SELECT 1 FROM image_admins WHERE user_id = ?', userId));
   const key = (storeId, barcode) => barcode.startsWith('#manual:') ? `#store:${storeId}:${barcode}` : barcode;
@@ -96,11 +99,11 @@ export function createImages({ db, get, all, run, transaction, HttpError, env, c
   const catalogChecks = new Map();
   let uploads = 0;
   let timer;
-  let running = false;
+  let active;
   const stopping = new AbortController();
 
   function schedule(delay = 0) {
-    if (!aiEnabled || running || stopping.signal.aborted) return;
+    if (!aiEnabled || active || stopping.signal.aborted) return;
     clearTimeout(timer);
     timer = setTimeout(processNext, delay);
     timer.unref();
@@ -118,10 +121,13 @@ export function createImages({ db, get, all, run, transaction, HttpError, env, c
       if (next != null) schedule(Math.max(0, next - Date.now()));
       return;
     }
-    running = true;
+    const controller = new AbortController();
+    const signal = AbortSignal.any([controller.signal, stopping.signal]);
+    active = { id: job.id, controller };
+    const started = performance.now();
     try {
-      const decision = await screen(Buffer.from(job.bytes), env, stopping.signal);
-      if (stopping.signal.aborted) return;
+      const decision = await screen(Buffer.from(job.bytes), env, signal);
+      if (signal.aborted) return;
       if (!['pass', 'review', 'block'].includes(decision)) throw new Error('Invalid moderation decision');
       run(`
         UPDATE product_images SET ai_state = ?, ai_checked = ?,
@@ -129,15 +135,16 @@ export function createImages({ db, get, all, run, transaction, HttpError, env, c
           bytes = CASE WHEN ? THEN NULL ELSE bytes END
         WHERE id = ? AND status = 'pending' AND ai_state = 'queued'
       `, decision, Number(decision === 'pass'), Number(decision === 'block'), Number(decision === 'block'), job.id);
+      console.info(`Ollama-bildekontroll: ${((performance.now() - started) / 1000).toFixed(1)} s`);
     } catch {
-      if (!stopping.signal.aborted) {
+      if (!signal.aborted) {
         run(`
           UPDATE product_images SET ai_attempts = ai_attempts + 1, ai_next_at = ?, ai_state = ?
           WHERE id = ? AND status = 'pending' AND ai_state = 'queued'
         `, Date.now() + 120_000, job.ai_attempts >= 1 ? 'review' : 'queued', job.id);
       }
     } finally {
-      running = false;
+      active = undefined;
       schedule();
     }
   }
@@ -189,10 +196,11 @@ export function createImages({ db, get, all, run, transaction, HttpError, env, c
           throw new HttpError(404, 'Du har ikke tilgang til denne boden.');
         }
         checkSlot();
+        const now = Date.now();
         run(`
-          INSERT INTO product_images (product_key, name, submitted_by, status, origin, bytes, created_at, ai_state)
-          VALUES (?, ?, ?, 'pending', 'upload', ?, ?, ?)
-        `, productKey, product.name, userId, bytes, Date.now(), aiEnabled ? 'queued' : 'manual');
+          INSERT INTO product_images (product_key, name, submitted_by, status, origin, bytes, created_at, ai_state, ai_next_at)
+          VALUES (?, ?, ?, 'pending', 'upload', ?, ?, ?, ?)
+        `, productKey, product.name, userId, bytes, now, aiEnabled ? 'queued' : 'manual', now + startDelay);
       });
       schedule();
       return {};
@@ -225,13 +233,16 @@ export function createImages({ db, get, all, run, transaction, HttpError, env, c
   }
 
   function moderate(id, action) {
-    return transaction(() => {
-      const image = get('SELECT id, product_key AS productKey, status, origin, ai_state AS aiState FROM product_images WHERE id = ?', id);
+    transaction(() => {
+      const image = get('SELECT id, product_key AS productKey, status, origin FROM product_images WHERE id = ?', id);
       if (!image) throw new HttpError(404, 'Fant ikke varebildet.');
       if (action === 'approve' && image.status === 'pending') {
-        if (image.aiState === 'queued') throw new HttpError(409, 'Vent til bildekontrollen er ferdig.');
         if (published(image.productKey)) throw new HttpError(409, 'Varen har allerede et synlig bilde.');
-        run("UPDATE product_images SET status = 'published' WHERE id = ?", id);
+        run(`
+          UPDATE product_images SET status = 'published',
+            ai_state = CASE WHEN ai_state = 'queued' THEN 'skipped' ELSE ai_state END
+          WHERE id = ?
+        `, id);
       } else if (action === 'delete') {
         if (image.origin === 'catalog') {
           run("UPDATE product_images SET status = 'hidden', url = NULL WHERE id = ?", id);
@@ -242,8 +253,10 @@ export function createImages({ db, get, all, run, transaction, HttpError, env, c
       } else {
         throw new HttpError(400, 'Velg en gyldig bildehandling.');
       }
-      return {};
     });
+    if (active?.id === id) active.controller.abort();
+    schedule();
+    return {};
   }
 
   function view(id, userId) {

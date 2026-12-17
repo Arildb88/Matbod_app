@@ -143,14 +143,21 @@ test('shared pictures stay private pending approval and hide after distinct repo
   const database = join(folder, 'matbod.sqlite');
   let screen;
   let finishScreen;
+  let screenSignal;
   function holdScreen() {
     screen = new Promise((resolve) => { finishScreen = resolve; });
   }
   holdScreen();
   const call = await startTestServer(t, {
     database,
-    env: { MATBOD_IMAGE_AI_MODEL: 'test-model', MATBOD_IMAGE_AI_URL: 'http://ollama.test:11434' },
-    screenImage: () => screen,
+    env: {
+      MATBOD_IMAGE_AI_MODEL: 'test-model', MATBOD_IMAGE_AI_URL: 'http://ollama.test:11434',
+      MATBOD_IMAGE_AI_DELAY_SECONDS: '0',
+    },
+    screenImage: (_, __, signal) => {
+      screenSignal = signal;
+      return screen;
+    },
     fetchProduct: async () => Response.json({
       product: {
         product_name: 'Yoghurt',
@@ -200,7 +207,6 @@ test('shared pictures stay private pending approval and hide after distinct repo
   assert.equal(queued.imageAiState, 'queued');
   assert.ok((await call('/product-images/' + queued.pendingImageId, owner)).data);
   await call('/product-images/' + queued.pendingImageId, other, undefined, 404);
-  await call('/admin/product-images', admin, { imageId: queued.pendingImageId, action: 'approve' }, 409);
   finishScreen('block');
   async function waitForImageState(state, id) {
     for (let attempt = 0; attempt < 30; attempt++) {
@@ -239,6 +245,51 @@ test('shared pictures stay private pending approval and hide after distinct repo
   assert.equal((await call('/admin/product-images', admin)).images[0].reports, 2);
   await call('/admin/product-images', admin, { imageId: id, action: 'delete' });
   await call(file, admin, undefined, 404);
+
+  holdScreen();
+  screenSignal = null;
+  await first.action('upload', { data });
+  const replacement = (await first.snapshot()).products[0].pendingImageId;
+  for (let attempt = 0; attempt < 30 && !screenSignal; attempt++) await delay(10);
+  assert.ok(screenSignal);
+  await call('/admin/product-images', admin, { imageId: replacement, action: 'approve' });
+  assert.equal(screenSignal.aborted, true);
+  finishScreen('block');
+  const approved = (await second.snapshot()).products[0];
+  assert.equal(approved.imageId, replacement);
+  assert.ok((await call('/product-images/' + replacement, other)).data);
+});
+
+test('manual approval skips Ollama during the default grace period', async (t) => {
+  const folder = mkdtempSync(join(tmpdir(), 'matbod-image-grace-'));
+  const database = join(folder, 'matbod.sqlite');
+  let checks = 0;
+  const call = await startTestServer(t, {
+    database,
+    env: { MATBOD_IMAGE_AI_MODEL: 'test-model', MATBOD_IMAGE_AI_URL: 'http://ollama.test:11434' },
+    screenImage: async () => { checks++; return 'pass'; },
+  });
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const owner = (await call('/register', null, { email: 'reviewer@example.net', password: 'image-test-password' })).token;
+  const db = new DatabaseSync(database);
+  try {
+    db.prepare('INSERT INTO image_admins (user_id) SELECT id FROM users WHERE email = ?').run('reviewer@example.net');
+    const { id: storeId } = await call('/stores', owner, { name: 'Matbod' });
+    const path = '/stores/' + storeId;
+    await call(path + '/stock/add', owner, {
+      operationKey: 'first', barcode: '4006381333931', name: 'Yoghurt', quantity: 1,
+    });
+    const product = (await call(path + '/snapshot', owner)).products[0];
+    const data = execFileSync('magick', ['-size', '96x96', 'xc:orange', 'png:-']).toString('base64');
+    await call(path + '/product-images/upload', owner, { productId: product.id, data });
+    const image = db.prepare('SELECT id, ai_next_at - created_at AS wait FROM product_images').get();
+    assert.equal(image.wait, 300000);
+    await call('/admin/product-images', owner, { imageId: image.id, action: 'approve' });
+    assert.equal(db.prepare('SELECT ai_state FROM product_images WHERE id = ?').get(image.id).ai_state, 'skipped');
+    assert.equal(checks, 0);
+  } finally {
+    db.close();
+  }
 });
 
 test('email invitations work after registration and only for the intended account', async (t) => {
