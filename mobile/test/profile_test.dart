@@ -7,9 +7,11 @@ class ProfileApi extends MatbodApi {
   ProfileApi() : super(Uri.parse('https://matbod.example.net'));
 
   final requests = <(String, Json)>[];
+  final responses = <String, Json>{};
 
   @override
   Future<Json> get(String path) async {
+    if (responses[path] case final response?) return response;
     expect(path, '/profile');
     return {
       'email': 'owner@example.net',
@@ -27,6 +29,57 @@ class ProfileApi extends MatbodApi {
 }
 
 void main() {
+  testWidgets('profile searches reportable images across pantries', (
+    tester,
+  ) async {
+    final api = ProfileApi();
+    api.responses.addAll({
+      '/profile': {
+        'email': 'owner@example.net',
+        'hasPassword': true,
+        'providers': [],
+        'linked': [],
+        'stores': [
+          {'id': 1, 'name': 'Kjøkken'},
+          {'id': 2, 'name': 'Vaskerom'},
+        ],
+      },
+      '/stores/1/snapshot': {
+        'products': [
+          {'id': 1, 'name': 'Kaffe', 'imageId': 10},
+          {'id': 2, 'name': 'Melk', 'imageId': null},
+        ],
+      },
+      '/stores/2/snapshot': {
+        'products': [
+          {'id': 3, 'name': 'Vaskemiddel', 'imageId': 20},
+        ],
+      },
+      '/product-images/20': {'url': null, 'data': null},
+    });
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ProfilePage(api: api, onDeleted: () async {}),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Rapporter varebilde'));
+    await tester.pumpAndSettle();
+    expect(find.text('Kaffe'), findsOneWidget);
+    expect(find.text('Vaskemiddel'), findsOneWidget);
+    expect(find.text('Melk'), findsNothing);
+    await tester.enterText(find.byType(TextField), 'VASKE');
+    await tester.pumpAndSettle();
+    expect(find.text('Kaffe'), findsNothing);
+    await tester.tap(find.text('Vaskemiddel'));
+    await tester.pumpAndSettle();
+    expect(api.requests, isEmpty);
+    await tester.tap(find.text('Send rapport'));
+    await tester.pumpAndSettle();
+    expect(api.requests.single.$1, '/stores/2/product-images/report');
+    expect(api.requests.single.$2, {'productId': 3, 'imageId': 20});
+  });
+
   testWidgets(
     'profile validates a new password and confirms account deletion',
     (tester) async {

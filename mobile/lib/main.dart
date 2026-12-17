@@ -1446,42 +1446,6 @@ class _HomePageState extends State<HomePage> {
     }
   });
 
-  Future<void> _reportProductImage(int productId, int imageId) async {
-    final path = _storePath;
-    final confirm = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Rapporter varebildet?'),
-        content: const Text('Rapporter hvis bildet er feil eller upassende.'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Avbryt'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('Rapporter'),
-          ),
-        ],
-      ),
-    );
-    if (!mounted || confirm != true) return;
-    await _write(() async {
-      final result = await widget.api.post('$path/product-images/report', {
-        'productId': productId,
-        'imageId': imageId,
-      });
-      if (mounted) {
-        await _refresh();
-        _notify(
-          result['hidden'] == true
-              ? 'Varebildet er skjult.'
-              : 'Bildet er rapportert.',
-        );
-      }
-    });
-  }
-
   Widget _dateLabel(String date, _ExpiryWarning? warning) => Text(
     warning == null
         ? displayDate(date)
@@ -1561,34 +1525,30 @@ class _HomePageState extends State<HomePage> {
           ],
         ),
         children: [
-          if (imageId != null)
-            ListTile(
-              leading: const Icon(Icons.flag_outlined),
-              title: const Text('Upassende eller feil bilde'),
-              onTap: _writing
-                  ? null
-                  : () => _reportProductImage(productId, imageId),
-            )
-          else if (pending)
-            ListTile(
-              leading: const Icon(Icons.hourglass_empty),
-              title: Text(
-                product['imageAiState'] == 'queued'
-                    ? 'Varebildet ligger i kø til AI-kontroll'
-                    : 'Varebildet venter på godkjenning',
+          if (imageId == null) ...[
+            if (pending)
+              ListTile(
+                leading: const Icon(Icons.hourglass_empty),
+                title: Text(
+                  product['imageAiState'] == 'queued'
+                      ? 'Varebildet ligger i kø til AI-kontroll'
+                      : 'Varebildet venter på godkjenning',
+                ),
+              )
+            else ...[
+              if (product['imageAiState'] == 'block')
+                const ListTile(
+                  leading: Icon(Icons.info_outline),
+                  title: Text(
+                    'Forrige bilde ble avvist. Du kan sende et nytt.',
+                  ),
+                ),
+              ListTile(
+                leading: const Icon(Icons.add_a_photo_outlined),
+                title: const Text('Legg til varebilde'),
+                onTap: _writing ? null : () => _addProductImage(productId),
               ),
-            )
-          else ...[
-            if (product['imageAiState'] == 'block')
-              const ListTile(
-                leading: Icon(Icons.info_outline),
-                title: Text('Forrige bilde ble avvist. Du kan sende et nytt.'),
-              ),
-            ListTile(
-              leading: const Icon(Icons.add_a_photo_outlined),
-              title: const Text('Legg til varebilde'),
-              onTap: _writing ? null : () => _addProductImage(productId),
-            ),
+            ],
           ],
           Padding(
             padding: const EdgeInsetsDirectional.fromSTEB(16, 4, 16, 4),

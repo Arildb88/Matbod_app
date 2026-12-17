@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'api.dart';
+import 'product_images.dart';
 
 String providerName(String id) => id == 'google' ? 'Google' : 'Facebook';
 
@@ -213,6 +214,22 @@ class _ProfilePageState extends State<ProfilePage> {
               ListTile(
                 leading: const Icon(Icons.person_outline),
                 title: Text(profile['email'] as String),
+              ),
+              ListTile(
+                leading: const Icon(Icons.flag_outlined),
+                title: const Text('Rapporter varebilde'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: _busy
+                    ? null
+                    : () => Navigator.of(context).push<void>(
+                        MaterialPageRoute(
+                          builder: (_) => ReportProductImagePage(
+                            api: widget.api,
+                            stores: (profile['stores'] as List? ?? const [])
+                                .cast<Json>(),
+                          ),
+                        ),
+                      ),
               ),
               if (hasPassword)
                 ListTile(

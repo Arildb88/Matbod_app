@@ -220,6 +220,204 @@ class _ProductThumbnailState extends State<ProductThumbnail> {
   );
 }
 
+typedef _ReportablePhoto = ({
+  int storeId,
+  String storeName,
+  int productId,
+  String name,
+  int imageId,
+  String? barcode,
+  bool cacheUpload,
+});
+
+class ReportProductImagePage extends StatefulWidget {
+  const ReportProductImagePage({
+    super.key,
+    required this.api,
+    required this.stores,
+  });
+
+  final MatbodApi api;
+  final List<Json> stores;
+
+  @override
+  State<ReportProductImagePage> createState() => _ReportProductImagePageState();
+}
+
+class _ReportProductImagePageState extends State<ReportProductImagePage> {
+  late Future<List<_ReportablePhoto>> _photos = _loadPhotos();
+  final _reportedImages = <int>{};
+  var _query = '';
+  var _sending = false;
+
+  Future<List<_ReportablePhoto>> _loadPhotos() async {
+    final byStore = await Future.wait(
+      widget.stores.map((store) async {
+        final storeId = store['id'] as int;
+        try {
+          final snapshot = await widget.api.get('/stores/$storeId/snapshot');
+          return <_ReportablePhoto>[
+            for (final product in rows(snapshot, 'products'))
+              if (product['imageId'] case final int imageId)
+                (
+                  storeId: storeId,
+                  storeName: store['name'] as String,
+                  productId: product['id'] as int,
+                  name: product['name'] as String,
+                  imageId: imageId,
+                  barcode: product['barcode'] as String?,
+                  cacheUpload: product['imageOrigin'] == 'upload',
+                ),
+          ];
+        } on ApiError catch (error) {
+          if (error.status != 404) rethrow;
+          // Store membership can change after the profile was opened.
+          return <_ReportablePhoto>[];
+        }
+      }),
+    );
+    return byStore.expand((photos) => photos).toList()..sort((a, b) {
+      final byName = a.name.toLowerCase().compareTo(b.name.toLowerCase());
+      return byName != 0 ? byName : a.storeName.compareTo(b.storeName);
+    });
+  }
+
+  Future<void> _report(_ReportablePhoto photo) async {
+    final barcode = photo.barcode;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Upassende eller feil bilde?'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ProductThumbnail(
+              api: widget.api,
+              imageId: photo.imageId,
+              cacheUpload: photo.cacheUpload,
+              size: 128,
+            ),
+            const SizedBox(height: 8),
+            Text(photo.name),
+            Text(photo.storeName),
+            if (barcode != null && !barcode.startsWith('#manual:'))
+              Text('Strekkode $barcode'),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Avbryt'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Send rapport'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || confirmed != true || _sending) return;
+    setState(() => _sending = true);
+    try {
+      final result = await widget.api.post(
+        '/stores/${photo.storeId}/product-images/report',
+        {'productId': photo.productId, 'imageId': photo.imageId},
+      );
+      if (!mounted) return;
+      setState(() => _reportedImages.add(photo.imageId));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            result['hidden'] == true
+                ? 'Varebildet er skjult.'
+                : 'Bildet er rapportert.',
+          ),
+        ),
+      );
+    } on ApiError catch (error) {
+      if (!mounted) return;
+      if (error.status == 404) setState(() => _photos = _loadPhotos());
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(error.message)));
+    } finally {
+      if (mounted) setState(() => _sending = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: const Text('Rapporter varebilde')),
+    body: Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+          child: TextField(
+            onChanged: (value) =>
+                setState(() => _query = value.trim().toLowerCase()),
+            decoration: const InputDecoration(
+              labelText: 'Søk etter varenavn',
+              prefixIcon: Icon(Icons.search),
+            ),
+          ),
+        ),
+        if (_sending) const LinearProgressIndicator(),
+        Expanded(
+          child: FutureBuilder<List<_ReportablePhoto>>(
+            future: _photos,
+            builder: (context, snapshot) {
+              if (snapshot.connectionState != ConnectionState.done) {
+                return const Center(child: CircularProgressIndicator());
+              }
+              if (snapshot.hasError) {
+                return ListTile(
+                  title: Text(
+                    snapshot.error is ApiError
+                        ? (snapshot.error! as ApiError).message
+                        : 'Kunne ikke hente varer.',
+                  ),
+                  trailing: TextButton(
+                    onPressed: () => setState(() => _photos = _loadPhotos()),
+                    child: const Text('Prøv igjen'),
+                  ),
+                );
+              }
+              final options = (snapshot.data ?? const <_ReportablePhoto>[])
+                  .where((photo) => !_reportedImages.contains(photo.imageId))
+                  .toList();
+              if (options.isEmpty) {
+                return const ListTile(
+                  title: Text('Ingen varebilder å rapportere.'),
+                );
+              }
+              final matches = options
+                  .where((photo) => photo.name.toLowerCase().contains(_query))
+                  .toList();
+              if (matches.isEmpty) {
+                return const ListTile(
+                  title: Text('Ingen varer matcher søket.'),
+                );
+              }
+              return ListView.builder(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                itemCount: matches.length,
+                itemBuilder: (context, index) {
+                  final photo = matches[index];
+                  return ListTile(
+                    title: Text(photo.name),
+                    subtitle: Text(photo.storeName),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: _sending ? null : () => _report(photo),
+                  );
+                },
+              );
+            },
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
 class ImageModerationPage extends StatefulWidget {
   const ImageModerationPage({super.key, required this.api});
   final MatbodApi api;
