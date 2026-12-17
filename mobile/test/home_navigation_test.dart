@@ -70,6 +70,44 @@ class _HomeApi extends MatbodApi {
 void main() {
   setUp(() => FlutterSecureStorage.setMockInitialValues({}));
 
+  testWidgets('Ta ut accepts a manually entered barcode without a scanner', (
+    tester,
+  ) async {
+    final api = _HomeApi();
+    api.products.add({
+      'id': 1,
+      'name': 'Melk',
+      'quantity': 2,
+      'minimum': 0,
+      'barcode': '0036000291452',
+    });
+    await tester.pumpWidget(
+      MaterialApp(
+        home: HomePage(api: api, onLogout: ({bool revoke = true}) async {}),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Ta ut'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Skriv inn strekkode'));
+    await tester.pumpAndSettle();
+    final field = find.descendant(
+      of: find.byType(AlertDialog),
+      matching: find.byType(TextField),
+    );
+    await tester.enterText(field, '03 60');
+    await tester.tap(find.text('Bruk kode'));
+    await tester.pumpAndSettle();
+    expect(find.text('Skriv inn en gyldig strekkode.'), findsOneWidget);
+    expect(api.withdrawals, isEmpty);
+    await tester.enterText(field, '036000291452');
+    await tester.tap(find.text('Bruk kode'));
+    await tester.pumpAndSettle();
+    expect(api.withdrawals.single['barcode'], '0036000291452');
+    expect(api.products.single['quantity'], 1);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('empty products appear only when needed on the automatic list', (
     tester,
   ) async {

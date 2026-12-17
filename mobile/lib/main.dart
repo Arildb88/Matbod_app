@@ -1016,12 +1016,15 @@ class _HomePageState extends State<HomePage> {
                 subtitle: const Text('Bluetooth eller USB i tastaturmodus'),
                 onTap: () => Navigator.pop(context, _StockInput.external),
               ),
-              if (mode == ScanMode.add)
-                ListTile(
-                  leading: const Icon(Icons.edit_outlined),
-                  title: const Text('Registrer manuelt'),
-                  onTap: () => Navigator.pop(context, _StockInput.manual),
+              ListTile(
+                leading: const Icon(Icons.edit_outlined),
+                title: Text(
+                  mode == ScanMode.take
+                      ? 'Skriv inn strekkode'
+                      : 'Registrer manuelt',
                 ),
+                onTap: () => Navigator.pop(context, _StockInput.manual),
+              ),
             ],
           ),
         ),
@@ -1034,6 +1037,17 @@ class _HomePageState extends State<HomePage> {
     if (!mounted || source == null || _store == null) return;
     final path = _storePath;
     if (source == _StockInput.manual) {
+      if (mode == ScanMode.take) {
+        final barcode = await showManualBarcode(context);
+        if (!mounted || barcode == null) return;
+        await _write(() async {
+          final message = await _moveStock(path, {
+            'barcode': barcode,
+          }, taking: true);
+          if (mounted) _notify(message);
+        });
+        return;
+      }
       final message = await showDialog<String>(
         context: context,
         builder: (_) => _AddBatchDialog(

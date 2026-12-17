@@ -12,6 +12,13 @@ enum ScanSource { camera, external }
 
 enum ScanMode { add, take, search }
 
+final _barcodePattern = RegExp(r'^[0-9A-Za-z._-]{1,64}$');
+
+Future<String?> showManualBarcode(BuildContext context) => showDialog<String>(
+  context: context,
+  builder: (_) => const _ManualBarcode(),
+);
+
 bool isRetailBarcode(String code) {
   if (!RegExp(r'^(?:\d{8}|\d{12,14})$').hasMatch(code)) return false;
   var sum = 0;
@@ -151,7 +158,7 @@ class _ScannerPageState extends State<ScannerPage> {
   void _enqueue(String raw) {
     final barcode = normalizeBarcode(raw);
     if (barcode.isEmpty) return;
-    if (!RegExp(r'^[0-9A-Za-z._-]{1,64}$').hasMatch(barcode)) {
+    if (!_barcodePattern.hasMatch(barcode)) {
       _setMessage('Ugyldig strekkode.', error: true);
       return;
     }
@@ -231,8 +238,7 @@ class _ScannerPageState extends State<ScannerPage> {
     for (final barcode in capture.barcodes) {
       final area = barcodeArea(barcode.corners, capture.size);
       final raw = barcode.rawValue;
-      if (raw != null &&
-          RegExp(r'^[0-9A-Za-z._-]{1,64}$').hasMatch(raw.trim())) {
+      if (raw != null && _barcodePattern.hasMatch(raw.trim())) {
         if (area != null) _focusOn(area.center);
         setState(() {
           _barcodeArea = area;
@@ -278,10 +284,7 @@ class _ScannerPageState extends State<ScannerPage> {
     _buffer = '';
     _textInput.clear();
     setState(() => _editing = true);
-    final text = await showDialog<String>(
-      context: context,
-      builder: (context) => const _ManualBarcode(),
-    );
+    final text = await showManualBarcode(context);
     if (!mounted) return;
     setState(() => _editing = false);
     if (text != null) _enqueue(text);
@@ -510,11 +513,21 @@ class _ManualBarcode extends StatefulWidget {
 
 class _ManualBarcodeState extends State<_ManualBarcode> {
   final _controller = TextEditingController();
+  String? _error;
 
   @override
   void dispose() {
     _controller.dispose();
     super.dispose();
+  }
+
+  void _submit() {
+    final barcode = normalizeBarcode(_controller.text);
+    if (!_barcodePattern.hasMatch(barcode)) {
+      setState(() => _error = 'Skriv inn en gyldig strekkode.');
+      return;
+    }
+    Navigator.pop(context, barcode);
   }
 
   @override
@@ -523,19 +536,18 @@ class _ManualBarcodeState extends State<_ManualBarcode> {
     content: TextField(
       autofocus: true,
       controller: _controller,
+      autocorrect: false,
+      enableSuggestions: false,
       textInputAction: TextInputAction.done,
-      onSubmitted: (text) => Navigator.pop(context, text),
-      decoration: const InputDecoration(labelText: 'Kode'),
+      onSubmitted: (_) => _submit(),
+      decoration: InputDecoration(labelText: 'Kode', errorText: _error),
     ),
     actions: [
       TextButton(
         onPressed: () => Navigator.pop(context),
         child: const Text('Avbryt'),
       ),
-      FilledButton(
-        onPressed: () => Navigator.pop(context, _controller.text),
-        child: const Text('Bruk kode'),
-      ),
+      FilledButton(onPressed: _submit, child: const Text('Bruk kode')),
     ],
   );
 }
