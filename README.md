@@ -105,6 +105,8 @@ Last inn appen på nytt etter at tilgangen er gitt. I panelet kan du godkjenne n
 
 Køen ligger i SQLite, og Ollama starter neste bilde så snart det er ledig. Innsenderen kan se den komprimerte, private kopien mens jobben venter. Godkjenn manuelt i panelet for å hoppe over en kontroll som venter, eller be om å avbryte en som pågår. Bilder som passerer, og bilder modellen er usikker på, vises i panelet til manuell godkjenning. En tydelig avvisning sletter selve bildet. Hvis modellen feiler to ganger, går bildet til manuell vurdering.
 
+Ollama kontrollerer upassende bildeinnhold. Den får selve bildet og vurderer synlige barn, nakenhet, seksuelt innhold og grafisk vold. Om bildet viser riktig vare vurderes ved manuell godkjenning. Open Food Facts-oppslag skjer separat via strekkoden.
+
 Den valgfrie Docker-tjenesten kjører lokalt, uten offentlig port. På en liten server kan du prøve en lett synsmodell. Docker-tjenesten har som standard maks 2 GiB RAM og 1,5 CPU-kjerner. Det er et tak for containeren, ikke et mål på hvor mye modellen trenger. Du kan endre grensene i `.env` eller bruke en lokal Ollama-instans på en annen maskin.
 
 For å bruke Docker-tjenesten, legg til i `.env`:
