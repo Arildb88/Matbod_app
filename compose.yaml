@@ -23,6 +23,20 @@ services:
       - matbod-data:/app/data
     restart: unless-stopped
 
+  ollama:
+    image: ollama/ollama
+    profiles: ["image-ai"]
+    environment:
+      OLLAMA_NO_CLOUD: "1"
+      OLLAMA_NUM_PARALLEL: "1"
+      OLLAMA_MAX_LOADED_MODELS: "1"
+      OLLAMA_KEEP_ALIVE: "0"
+    mem_limit: "${MATBOD_OLLAMA_MEMORY:-2g}"
+    cpus: "${MATBOD_OLLAMA_CPUS:-1.5}"
+    volumes:
+      - ollama-models:/root/.ollama
+    restart: unless-stopped
+
   matbod-web:
     build:
       context: .
@@ -36,3 +50,4 @@ services:
 
 volumes:
   matbod-data:
+  ollama-models:

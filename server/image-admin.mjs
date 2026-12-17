@@ -1,8 +1,9 @@
 import { DatabaseSync } from 'node:sqlite';
 
-const [action, rawEmail] = process.argv.slice(2);
-if (!['grant', 'revoke'].includes(action) || !rawEmail?.trim() || !process.env.MATBOD_DATABASE) {
-  console.error('Bruk: node image-admin.mjs grant|revoke e-post');
+const [action, rawEmail, role = 'images'] = process.argv.slice(2);
+if (!['grant', 'revoke'].includes(action) || !['images', 'app'].includes(role) ||
+    !rawEmail?.trim() || !process.env.MATBOD_DATABASE) {
+  console.error('Bruk: node image-admin.mjs grant|revoke e-post [images|app]');
   process.exit(1);
 }
 
@@ -12,9 +13,11 @@ try {
   const email = rawEmail.trim().toLowerCase();
   const user = db.prepare('SELECT id FROM users WHERE email = ?').get(email);
   if (!user) throw new Error('Fant ingen eksisterende Matbod-konto med den e-postadressen.');
-  if (action === 'grant') db.prepare('INSERT OR IGNORE INTO image_admins (user_id) VALUES (?)').run(user.id);
-  else db.prepare('DELETE FROM image_admins WHERE user_id = ?').run(user.id);
-  console.log(action === 'grant' ? 'Bildemoderering er aktivert.' : 'Bildemoderering er fjernet.');
+  const table = role === 'app' ? 'app_admins' : 'image_admins';
+  if (action === 'grant') db.prepare(`INSERT OR IGNORE INTO ${table} (user_id) VALUES (?)`).run(user.id);
+  else db.prepare(`DELETE FROM ${table} WHERE user_id = ?`).run(user.id);
+  const access = role === 'app' ? 'Administratortilgangen' : 'Bildemoderatortilgangen';
+  console.log(`${access} er ${action === 'grant' ? 'aktivert' : 'fjernet'}.`);
 } catch (error) {
   console.error(error.message);
   process.exitCode = 1;

@@ -167,7 +167,21 @@ export function createMatbod({ database = ':memory:', env = process.env, exchang
     }
   }
 
-  const images = createImages({ db, get, all, run, transaction, HttpError, env, catalog, screen: screenImage });
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS app_admins (
+      user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE
+    );
+    CREATE TABLE IF NOT EXISTS account_suspensions (
+      user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE
+    );
+    CREATE TABLE IF NOT EXISTS password_resets (
+      user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      token_hash TEXT NOT NULL, expires_at INTEGER NOT NULL
+    );
+  `);
+  const isAppAdmin = (userId) => Boolean(get('SELECT 1 FROM app_admins WHERE user_id = ?', userId));
+  const suspended = (userId) => Boolean(get('SELECT 1 FROM account_suspensions WHERE user_id = ?', userId));
+  const images = createImages({ db, get, all, run, transaction, HttpError, env, catalog, isAppAdmin, screen: screenImage });
 
   transaction(() => {
     if (!all('PRAGMA table_info(members)').some((column) => column.name === 'join_order')) {
@@ -267,6 +281,9 @@ export function createMatbod({ database = ':memory:', env = process.env, exchang
       } else {
         await verifyPassword(user, password);
         assertAccountUnchanged(user);
+        if (get('SELECT 1 FROM password_resets WHERE user_id = ?', user.id)) {
+          throw new HttpError(401, 'Passordet er nullstilt. Bruk tilbakestillingskoden din.');
+        }
       }
       return issueSession(user);
     });
@@ -293,11 +310,88 @@ export function createMatbod({ database = ':memory:', env = process.env, exchang
   }
 
   function issueSession(user) {
+    if (suspended(user.id)) throw new HttpError(403, 'Kontoen er sperret.');
     const now = Date.now();
     const session = token();
     run('DELETE FROM sessions WHERE expires_at <= ?', now);
     run('INSERT INTO sessions VALUES (?, ?, ?)', digest(session), user.id, now + 30 * 86400_000);
     return { token: session, email: user.email };
+  }
+
+  function adminUsers() {
+    return all(`
+      SELECT u.id, u.email, a.user_id IS NOT NULL AS administrator,
+        b.user_id IS NOT NULL AS suspended, u.password_hash != '' AS hasPassword,
+        r.user_id IS NOT NULL AS passwordResetPending,
+        (SELECT COUNT(*) FROM sessions s WHERE s.user_id = u.id AND s.expires_at > ?) AS sessions,
+        (SELECT COUNT(*) FROM members m WHERE m.user_id = u.id) AS stores
+      FROM users u LEFT JOIN app_admins a ON a.user_id = u.id
+      LEFT JOIN account_suspensions b ON b.user_id = u.id
+      LEFT JOIN password_resets r ON r.user_id = u.id
+      ORDER BY u.email COLLATE NOCASE, u.id
+    `, Date.now());
+  }
+
+  function manageUser(body) {
+    return transaction(() => {
+      const id = countId(body.userId);
+      const user = get('SELECT id, password_hash FROM users WHERE id = ?', id);
+      if (!user) throw new HttpError(404, 'Fant ikke kontoen.');
+      if (isAppAdmin(id)) throw new HttpError(403, 'Administratorkontoer må håndteres på serveren.');
+      switch (body.action) {
+        case 'sign-out':
+          run('DELETE FROM sessions WHERE user_id = ?', id);
+          return {};
+        case 'suspend':
+          run('INSERT OR IGNORE INTO account_suspensions (user_id) VALUES (?)', id);
+          run('DELETE FROM sessions WHERE user_id = ?', id);
+          run('UPDATE password_resets SET expires_at = 0 WHERE user_id = ?', id);
+          return {};
+        case 'restore':
+          run('DELETE FROM account_suspensions WHERE user_id = ?', id);
+          return {};
+        case 'reset-password': {
+          if (suspended(id)) throw new HttpError(400, 'Opphev sperringen før du nullstiller passordet.');
+          if (!user.password_hash) throw new HttpError(400, 'Kontoen bruker Google eller Facebook til innlogging.');
+          const code = token();
+          const expiresAt = Date.now() + 60 * 60_000;
+          run(`
+            INSERT INTO password_resets (user_id, token_hash, expires_at) VALUES (?, ?, ?)
+            ON CONFLICT (user_id) DO UPDATE SET token_hash = excluded.token_hash, expires_at = excluded.expires_at
+          `, id, digest(code), expiresAt);
+          run('DELETE FROM sessions WHERE user_id = ?', id);
+          return { code };
+        }
+        default:
+          throw new HttpError(400, 'Velg en gyldig brukerhandling.');
+      }
+    });
+  }
+
+  async function recoverPassword(request, body) {
+    return limitPassword(request, async () => {
+      const email = label(body.email, 'e-post', 254).toLowerCase();
+      const password = validPassword(body.newPassword);
+      const code = label(body.code, 'tilbakestillingskode', 64);
+      const hash = digest(code);
+      const find = () => get(`
+        SELECT u.id, u.email FROM password_resets r JOIN users u ON u.id = r.user_id
+        WHERE u.email = ? AND r.token_hash = ? AND r.expires_at > ?
+      `, email, hash, Date.now());
+      const current = find();
+      if (!current || suspended(current.id)) throw new HttpError(400, 'Tilbakestillingskoden er ugyldig eller utløpt.');
+      const next = await hashPassword(password);
+      return transaction(() => {
+        const user = find();
+        if (!user || user.id !== current.id || suspended(user.id)) {
+          throw new HttpError(400, 'Tilbakestillingskoden er ugyldig eller utløpt.');
+        }
+        run('UPDATE users SET salt = ?, password_hash = ? WHERE id = ?', next.salt, next.hash, user.id);
+        run('DELETE FROM password_resets WHERE user_id = ?', user.id);
+        run('DELETE FROM sessions WHERE user_id = ?', user.id);
+        return issueSession(user);
+      });
+    });
   }
 
   function validEmail(email) {
@@ -438,6 +532,7 @@ export function createMatbod({ database = ':memory:', env = process.env, exchang
     if (method === 'POST' && ['/register', '/login'].includes(path)) {
       return authenticate(path.slice(1), request, body);
     }
+    if (method === 'POST' && path === '/auth/reset-password') return recoverPassword(request, body);
 
     if (method === 'GET' && path === '/auth/options') {
       return {
@@ -462,7 +557,12 @@ export function createMatbod({ database = ':memory:', env = process.env, exchang
       `SELECT u.* FROM users u JOIN sessions s ON s.user_id = u.id
        WHERE s.token_hash = ? AND s.expires_at > ?`, tokenHash, Date.now(),
     );
-    if (!user) throw new HttpError(401, 'Logg inn på nytt.');
+    if (!user || suspended(user.id)) throw new HttpError(401, 'Logg inn på nytt.');
+    if (path === '/admin/users') {
+      if (!isAppAdmin(user.id)) throw new HttpError(403, 'Du har ikke tilgang til administrasjon.');
+      if (method === 'GET') return { users: adminUsers() };
+      if (method === 'POST') return manageUser(body);
+    }
     const preview = /^\/product-images\/(\d+)$/.exec(path);
     if (method === 'GET' && preview) return images.view(countId(Number(preview[1])), user.id);
     if (path === '/admin/product-images') {
@@ -502,6 +602,7 @@ export function createMatbod({ database = ':memory:', env = process.env, exchang
         return transaction(() => {
           assertAccountUnchanged(user, tokenHash);
           run('UPDATE users SET salt = ?, password_hash = ? WHERE id = ?', salt, hash, user.id);
+          run('DELETE FROM password_resets WHERE user_id = ?', user.id);
           run('DELETE FROM sessions WHERE user_id = ? AND token_hash != ?', user.id, tokenHash);
           return {};
         });
@@ -527,7 +628,7 @@ export function createMatbod({ database = ':memory:', env = process.env, exchang
     if (method === 'GET' && path === '/stores') {
       return {
         email: user.email, expiryWarningDays: user.expiry_warning_days, stores: userStores(user.id),
-        imageAdmin: images.admin(user.id),
+        imageAdmin: images.admin(user.id), appAdmin: isAppAdmin(user.id),
       };
     }
     if (method === 'POST' && path === '/stores') {
@@ -785,7 +886,10 @@ export function createMatbod({ database = ':memory:', env = process.env, exchang
     });
     response.end(JSON.stringify(payload));
   });
-  server.once('close', () => db.close());
+  server.once('close', () => {
+    images.stop();
+    db.close();
+  });
   return server;
 }
 

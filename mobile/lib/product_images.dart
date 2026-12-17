@@ -273,6 +273,13 @@ class _ImageModerationPageState extends State<ImageModerationPage> {
       'hidden' => 'Skjult',
       _ => 'Publisert',
     };
+    final aiStatus = switch (image['aiState']) {
+      'queued' => 'I kø til lokal AI-kontroll',
+      'pass' => 'Passert lokal AI-kontroll',
+      'review' => 'Trenger manuell vurdering',
+      'block' => 'Avvist av lokal AI-kontroll. Bildet er slettet.',
+      _ => null,
+    };
     return Card(
       key: ValueKey(id),
       child: Padding(
@@ -282,18 +289,19 @@ class _ImageModerationPageState extends State<ImageModerationPage> {
           children: [
             Text(image['name'] as String),
             Text('$status · ${image['reports']} rapporter'),
-            if (image['aiChecked'] == 1)
-              const Text('Passert lokal AI-kontroll'),
-            ProductThumbnail(
-              api: widget.api,
-              imageId: id,
-              size: 120,
-              showSource: true,
-            ),
+            if (aiStatus != null) Text(aiStatus),
+            if (image['aiState'] != 'block')
+              ProductThumbnail(
+                api: widget.api,
+                imageId: id,
+                size: 120,
+                showSource: true,
+              ),
             Wrap(
               spacing: 8,
               children: [
-                if (image['status'] == 'pending')
+                if (image['status'] == 'pending' &&
+                    image['aiState'] != 'queued')
                   FilledButton(
                     onPressed: _busy ? null : () => _moderate(id, 'approve'),
                     child: const Text('Godkjenn'),
@@ -312,7 +320,21 @@ class _ImageModerationPageState extends State<ImageModerationPage> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('Bildemoderering')),
+    appBar: AppBar(
+      title: const Text('Bildemoderering'),
+      actions: [
+        IconButton(
+          tooltip: 'Oppdater bilder',
+          icon: const Icon(Icons.refresh),
+          onPressed: _busy
+              ? null
+              : () {
+                  setState(() => _busy = true);
+                  unawaited(_load());
+                },
+        ),
+      ],
+    ),
     body: ListView(
       padding: const EdgeInsets.all(16),
       children: [

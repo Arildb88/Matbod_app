@@ -99,9 +99,42 @@ sudo docker compose exec matbod node image-admin.mjs grant 'din-epost@example.no
 
 Last inn appen på nytt etter at tilgangen er gitt. I panelet kan du godkjenne nye forslag og fjerne bilder. To ulike kontoer som rapporterer samme bilde, skjuler det automatisk. Bruk `revoke` i kommandoen over for å trekke tilbake moderatortilgangen.
 
-Manuell moderering krever ingen betalt tjeneste. Hvis du har en lokal Ollama-instans med en synsmodell, kan du i tillegg sette `MATBOD_IMAGE_AI_URL` til en adresse containeren kan nå, og `MATBOD_IMAGE_AI_MODEL` til navnet på den installerte modellen. Da sendes bare den komprimerte kopien til den lokale modellen før den lagres. Bilder som passerer vises i panelet og krever fortsatt godkjenning. Hvis modellen er utilgjengelig, avvises innsendingsforsøket. La begge innstillingene være tomme hvis du vil kjøre helt manuelt.
+### Valgfri Ollama-kontroll
+
+Køen ligger i SQLite og behandler ett bilde om gangen. Innsenderen kan se den komprimerte, private kopien mens jobben venter. Bilder som passerer, og bilder modellen er usikker på, vises i panelet til manuell godkjenning. En tydelig avvisning sletter selve bildet. Hvis modellen feiler to ganger, går bildet til manuell vurdering.
+
+Den valgfrie Docker-tjenesten kjører lokalt, uten offentlig port. På en liten server kan du prøve en lett synsmodell. Docker-tjenesten har som standard maks 2 GiB RAM og 1,5 CPU-kjerner. Det er et tak for containeren, ikke et mål på hvor mye modellen trenger. Du kan endre grensene i `.env` eller bruke en lokal Ollama-instans på en annen maskin.
+
+For å bruke Docker-tjenesten, legg til i `.env`:
+
+```dotenv
+MATBOD_IMAGE_AI_URL=http://ollama:11434
+MATBOD_IMAGE_AI_MODEL=moondream
+```
+
+Start Ollama, last ned modellen og bygg Matbod med den nye konfigurasjonen:
+
+```sh
+sudo docker compose --profile image-ai up -d ollama
+sudo docker compose --profile image-ai exec ollama ollama pull moondream
+sudo docker compose up -d --build matbod matbod-web
+```
+
+Hvis du bruker en eksisterende lokal Ollama-instans, oppgi adressen containeren kan nå og navnet på den installerte synsmodellen. La URL og modellnavn være tomme for manuell moderering.
 
 Ved direkte kjøring av serveren eller servertestene må ImageMagick 7 med kommandoen `magick` være installert. Docker-imaget inkluderer det.
+
+## Administrasjon av brukere
+
+Gi en eksisterende Matbod-konto full administratortilgang fra serveren:
+
+```sh
+sudo docker compose exec matbod node image-admin.mjs grant 'din-epost@example.no' app
+```
+
+Last inn appen på nytt og åpne **Husstand → Administrasjon**. Der kan du søke opp brukere, avslutte alle økter, sperre eller gjenåpne kontoer og nullstille Matbod-passord. Sperring lar konto og boddata ligge i databasen. Administratorkontoer kan ikke sperres eller nullstilles fra panelet. Bruk `revoke` med rollen `app` for å fjerne tilgangen fra serveren.
+
+Ved passordresetting gir du den genererte engangskoden privat til kontoeieren. Koden varer i én time og kan brukes under **Bruk tilbakestillingskode** på innloggingssiden. Kontoer uten Matbod-passord bruker passordgjenoppretting hos innloggingsleverandøren.
 
 ## Personvernside i Docker
 

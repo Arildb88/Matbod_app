@@ -9,6 +9,7 @@ import 'package:flutter_localizations/flutter_localizations.dart'
     show GlobalWidgetsLocalizations;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
+import 'admin.dart';
 import 'api.dart';
 import 'household.dart';
 import 'profile.dart';
@@ -239,6 +240,27 @@ class _SignInPageState extends State<SignInPage> {
     }
   }
 
+  Future<void> _recoverPassword() async {
+    if (_busy) return;
+    try {
+      final api = MatbodApi(MatbodApi.parseAddress(_server.text));
+      final session = await Navigator.of(context).push<String>(
+        MaterialPageRoute(
+          builder: (_) =>
+              PasswordRecoveryPage(api: api, email: _email.text.trim()),
+        ),
+      );
+      if (mounted && session != null) await widget.onLogin(api.base, session);
+    } catch (error) {
+      if (!mounted) return;
+      setState(
+        () => _error = error is ApiError
+            ? error.message
+            : 'Kunne ikke lagre innloggingen.',
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) => Scaffold(
     body: SafeArea(
@@ -337,6 +359,11 @@ class _SignInPageState extends State<SignInPage> {
                       )
                     : Text(_register ? 'Opprett konto' : 'Logg inn'),
               ),
+              if (!_register)
+                TextButton(
+                  onPressed: _busy ? null : _recoverPassword,
+                  child: const Text('Bruk tilbakestillingskode'),
+                ),
               TextButton(
                 onPressed: _busy
                     ? null
@@ -460,6 +487,7 @@ class _HomePageState extends State<HomePage> {
   bool _polling = false;
   bool _externalScanner = false;
   bool _imageAdmin = false;
+  bool _appAdmin = false;
   bool _scannerPreferenceReady = false;
 
   String get _storePath => '/stores/${_store!['id']}';
@@ -601,6 +629,7 @@ class _HomePageState extends State<HomePage> {
       setState(() {
         _email = result['email'] as String;
         _imageAdmin = result['imageAdmin'] == true;
+        _appAdmin = result['appAdmin'] == true;
         _expiryWarningDays =
             result['expiryWarningDays'] as int? ?? _defaultExpiryWarningDays;
         _stores = stores;
@@ -1142,7 +1171,7 @@ class _HomePageState extends State<HomePage> {
     });
     if (mounted) {
       await _refresh();
-      _notify('Varebildet er sendt til godkjenning.');
+      _notify('Varebildet er lagret privat og sendt til kontroll.');
     }
   });
 
@@ -1265,16 +1294,26 @@ class _HomePageState extends State<HomePage> {
                   : () => _reportProductImage(productId, imageId),
             ),
           ] else if (pending)
-            const ListTile(
-              leading: Icon(Icons.hourglass_empty),
-              title: Text('Varebildet venter på godkjenning'),
+            ListTile(
+              leading: const Icon(Icons.hourglass_empty),
+              title: Text(
+                product['imageAiState'] == 'queued'
+                    ? 'Varebildet ligger i kø til AI-kontroll'
+                    : 'Varebildet venter på godkjenning',
+              ),
             )
-          else
+          else ...[
+            if (product['imageAiState'] == 'block')
+              const ListTile(
+                leading: Icon(Icons.info_outline),
+                title: Text('Forrige bilde ble avvist. Du kan sende et nytt.'),
+              ),
             ListTile(
               leading: const Icon(Icons.add_a_photo_outlined),
               title: const Text('Legg til varebilde'),
               onTap: _writing ? null : () => _addProductImage(productId),
             ),
+          ],
           if (quantity > 0)
             Padding(
               padding: const EdgeInsetsDirectional.fromSTEB(16, 4, 16, 4),
@@ -1542,15 +1581,19 @@ class _HomePageState extends State<HomePage> {
           ),
         ],
       ),
-    if (_imageAdmin)
+    if (_appAdmin || _imageAdmin)
       ListTile(
-        leading: const Icon(Icons.flag_outlined),
-        title: const Text('Bildemoderering'),
+        leading: Icon(
+          _appAdmin ? Icons.admin_panel_settings_outlined : Icons.flag_outlined,
+        ),
+        title: Text(_appAdmin ? 'Administrasjon' : 'Bildemoderering'),
         trailing: const Icon(Icons.chevron_right),
         onTap: () async {
           await Navigator.of(context).push<void>(
             MaterialPageRoute(
-              builder: (_) => ImageModerationPage(api: widget.api),
+              builder: (_) => _appAdmin
+                  ? AdminPage(api: widget.api)
+                  : ImageModerationPage(api: widget.api),
             ),
           );
           if (mounted) await _refresh();

@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
 import { createMatbod } from './server.mjs';
 
@@ -138,11 +139,16 @@ async function startTestServer(t, options) {
 test('shared pictures stay private pending approval and hide after distinct reports', async (t) => {
   const folder = mkdtempSync(join(tmpdir(), 'matbod-images-'));
   const database = join(folder, 'matbod.sqlite');
-  let screen = false;
+  let screen;
+  let finishScreen;
+  function holdScreen() {
+    screen = new Promise((resolve) => { finishScreen = resolve; });
+  }
+  holdScreen();
   const call = await startTestServer(t, {
     database,
-    env: { MATBOD_IMAGE_AI_MODEL: 'test-model' },
-    screenImage: async () => screen,
+    env: { MATBOD_IMAGE_AI_MODEL: 'test-model', MATBOD_IMAGE_AI_URL: 'http://ollama.test:11434' },
+    screenImage: () => screen,
     fetchProduct: async () => Response.json({
       product: {
         product_name: 'Yoghurt',
@@ -187,9 +193,25 @@ test('shared pictures stay private pending approval and hide after distinct repo
   assert.equal((await second.snapshot()).products[0].imageId, null);
 
   const data = execFileSync('magick', ['-size', '640x480', 'xc:orange', 'png:-']).toString('base64');
-  await first.action('upload', { data }, 422);
-  assert.deepEqual((await call('/admin/product-images', admin)).images, []);
-  screen = true;
+  await first.action('upload', { data });
+  const queued = (await first.snapshot()).products[0];
+  assert.equal(queued.imageAiState, 'queued');
+  assert.ok((await call('/product-images/' + queued.pendingImageId, owner)).data);
+  await call('/product-images/' + queued.pendingImageId, other, undefined, 404);
+  await call('/admin/product-images', admin, { imageId: queued.pendingImageId, action: 'approve' }, 409);
+  finishScreen('block');
+  async function waitForImageState(state, id) {
+    for (let attempt = 0; attempt < 30; attempt++) {
+      const { images } = await call('/admin/product-images', admin);
+      const image = images.find((item) => item.id === id);
+      if (image?.aiState === state) return image;
+      await delay(10);
+    }
+    assert.fail('Image did not reach ' + state);
+  }
+  await waitForImageState('block', queued.pendingImageId);
+  await call('/product-images/' + queued.pendingImageId, admin, undefined, 404);
+  holdScreen();
   await first.action('upload', { data });
   const { pendingImageId: id, imageId } = (await first.snapshot()).products[0];
   assert.equal(imageId, null);
@@ -197,7 +219,8 @@ test('shared pictures stay private pending approval and hide after distinct repo
   const file = '/product-images/' + id;
   assert.ok(Buffer.from((await call(file, owner)).data, 'base64').length <= 65536);
   await call(file, other, undefined, 404);
-  assert.equal((await call('/admin/product-images', admin)).images[0].aiChecked, 1);
+  finishScreen('pass');
+  assert.equal((await waitForImageState('pass', id)).aiChecked, 1);
   await call('/admin/product-images', admin, { imageId: id, action: 'approve' });
   assert.equal((await second.snapshot()).products[0].imageId, id);
   assert.ok((await call(file, other)).data);
@@ -209,6 +232,46 @@ test('shared pictures stay private pending approval and hide after distinct repo
   assert.equal((await call('/admin/product-images', admin)).images[0].reports, 2);
   await call('/admin/product-images', admin, { imageId: id, action: 'delete' });
   await call(file, admin, undefined, 404);
+});
+
+test('admins can log out, suspend and reset accounts without exposing password hashes', async (t) => {
+  const folder = mkdtempSync(join(tmpdir(), 'matbod-administration-'));
+  const database = join(folder, 'matbod.sqlite');
+  const call = await startTestServer(t, { database });
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const password = 'starter-password';
+  const email = 'client@example.net';
+  const admin = (await call('/register', null, { email: 'admin@example.net', password })).token;
+  const user = (await call('/register', null, { email, password })).token;
+  const db = new DatabaseSync(database);
+  db.prepare('INSERT INTO app_admins (user_id) SELECT id FROM users WHERE email = ?').run('admin@example.net');
+  db.close();
+  await call('/admin/users', user, undefined, 403);
+  assert.equal((await call('/stores', admin)).imageAdmin, true);
+  const { users } = await call('/admin/users', admin);
+  const account = users.find((entry) => entry.email === email);
+  assert.equal(account.sessions, 1);
+  assert.equal(account.hasPassword, 1);
+  assert.equal('password_hash' in account, false);
+  const manage = (action, status = 200) => call('/admin/users', admin, { userId: account.id, action }, status);
+  await call('/admin/users', admin, { userId: users.find((u) => u.administrator).id, action: 'suspend' }, 403);
+  await manage('sign-out');
+  await call('/stores', user, undefined, 401);
+  const session = (await call('/login', null, { email, password })).token;
+  await manage('suspend');
+  await call('/stores', session, undefined, 401);
+  await call('/login', null, { email, password }, 403);
+  await manage('restore');
+  const normal = (await call('/login', null, { email, password })).token;
+  const { code } = await manage('reset-password');
+  await call('/stores', normal, undefined, 401);
+  await call('/login', null, { email, password }, 401);
+  const newPassword = 'replacement-password';
+  const reset = (status) => call('/auth/reset-password', null, { email, code, newPassword }, status);
+  assert.ok((await reset(200)).token);
+  await reset(400);
+  await call('/login', null, { email, password }, 401);
+  assert.ok((await call('/login', null, { email, password: newPassword })).token);
 });
 
 test('password change revokes other sessions; members can be removed, leave, and inherit a shared store', async (t) => {

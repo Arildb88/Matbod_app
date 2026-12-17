@@ -32,7 +32,7 @@
   <section aria-labelledby="data">
     <h2 id="data">Opplysninger vi bruker</h2>
     <ul>
-      <li><strong>Konto og tilgang.</strong> Vi lagrer e-postadressen din, konto-ID, innloggingsøkter og tilknytningen til bodene dine. Bruker du Matbod-passord, lagrer vi en saltet passordhash.</li>
+      <li><strong>Konto og tilgang.</strong> Vi lagrer e-postadressen din, konto-ID, innloggingsøkter og tilknytningen til bodene dine. Bruker du Matbod-passord, lagrer vi en saltet passordhash. Administratorer kan se tilgangsstatus og avslutte økter, sperre kontoer eller utstede engangskoder som lar brukeren velge et nytt Matbod-passord.</li>
       <li><strong>Matbod og lister.</strong> Vi lagrer bodnavn, medlemskap, strekkoder, varenavn, antall, minstenivå, utløpsdatoer og innholdet på listene du bruker. Medlemmene i samme bod kan se felles varer og lister. Eieren kan se e-postadressene til medlemmene.</li>
       <li><strong>Varebilder.</strong> Når du sender inn et bilde, lagrer Matbod en liten kopi uten bildemetadata på serveren. Innsenderen og moderatorer kan se bildet før godkjenning. Godkjente bilder for en strekkode deles med andre innloggede brukere. Bilder av varer uten strekkode deles bare i boden. En bildemoderator kan fjerne bildet. Rapportering knyttes til kontoen for å telle én rapport per bruker.</li>
       <li><strong>Innloggingssikkerhet.</strong> Serveren bruker tilkoblingens IP-adresse midlertidig for å begrense gjentatte passordforsøk.</li>
@@ -44,7 +44,7 @@
     <h2 id="sharing">Kamera, strekkoder og eksterne tjenester</h2>
     <ul>
       <li><strong>Kamera.</strong> Strekkoden leses på telefonen. Matbod sender strekkoden til sin server for å registrere varen. Kamerabildene behandles på enheten. På Android bruker Matbod Google ML Kit, som kan sende målinger om bruk og ytelse til Google. Se <a href="https://developers.google.com/ml-kit/terms#privacy">Googles informasjon om ML Kit og personvern</a>.</li>
-      <li><strong>Produktnavn og katalogbilder.</strong> Serveren kan sende strekkoden og appens tekniske identifikasjon til <a href="https://world.openfoodfacts.org/">Open Food Facts</a> for å finne navn og bilder. Oppslaget inneholder ingen e-postadresse, husstandsopplysninger eller konto-ID. Appen henter katalogbildene direkte fra Open Food Facts. Bilder du selv sender inn, går til Matbod. Hvis lokal AI-kontroll er aktivert, vurderes bildet på en lokal modell før det lagres.</li>
+      <li><strong>Produktnavn og katalogbilder.</strong> Serveren kan sende strekkoden og appens tekniske identifikasjon til <a href="https://world.openfoodfacts.org/">Open Food Facts</a> for å finne navn og bilder. Oppslaget inneholder ingen e-postadresse, husstandsopplysninger eller konto-ID. Appen henter katalogbildene direkte fra Open Food Facts. Bilder du selv sender inn, går til Matbod. Hvis lokal AI-kontroll er aktivert, vurderes den private kopien av en lokal modell før publisering.</li>
       <li><strong>Google og Facebook.</strong> Når sosial innlogging er aktivert og du velger den, håndterer leverandøren bekreftelsen av identiteten din. Matbod mottar en kontoidentifikator og kan motta e-postadressen din. Matbod lagrer leverandørtilknytningen hvis du bruker den.</li>
     </ul>
     {{webProvider}}
