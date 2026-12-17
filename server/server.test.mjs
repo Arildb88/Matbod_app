@@ -129,7 +129,9 @@ async function startTestServer(t, options) {
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     const type = response.headers.get('content-type');
-    const result = type.includes('json') ? await response.json() : await response.text();
+    const result = type.includes('json')
+      ? await response.json()
+      : type.startsWith('image/') ? Buffer.from(await response.arrayBuffer()) : await response.text();
     assert.equal(response.status, status, JSON.stringify(result));
     return result;
   }
@@ -221,17 +223,61 @@ test('shared pictures stay private pending approval and hide after distinct repo
   await call(file, other, undefined, 404);
   finishScreen('pass');
   assert.equal((await waitForImageState('pass', id)).aiChecked, 1);
+  await call(file + '/thumbnail', owner, undefined, 404);
   await call('/admin/product-images', admin, { imageId: id, action: 'approve' });
   assert.equal((await second.snapshot()).products[0].imageId, id);
   assert.ok((await call(file, other)).data);
+  const thumbnail = await call(file + '/thumbnail', other);
+  assert.ok(thumbnail.length <= 65536);
+  assert.deepEqual([...thumbnail.subarray(0, 3)], [255, 216, 255]);
   assert.equal((await first.action('report', { imageId: id })).hidden, false);
   assert.equal((await first.action('report', { imageId: id })).hidden, false);
   assert.equal((await second.action('report', { imageId: id })).hidden, true);
   await call(file, owner, undefined, 404);
+  await call(file + '/thumbnail', other, undefined, 404);
   assert.equal((await second.snapshot()).products[0].imageId, null);
   assert.equal((await call('/admin/product-images', admin)).images[0].reports, 2);
   await call('/admin/product-images', admin, { imageId: id, action: 'delete' });
   await call(file, admin, undefined, 404);
+});
+
+test('email invitations work after registration and only for the intended account', async (t) => {
+  const sent = [];
+  const fingerprint = Array(32).fill('AA').join(':');
+  const call = await startTestServer(t, {
+    env: {
+      MATBOD_PUBLIC_URL: 'https://matbod.example.net',
+      MATBOD_ANDROID_CERT_FINGERPRINTS: fingerprint,
+      MATBOD_IOS_APP_ID: 'ABCDE12345.no.arildb.matbod',
+    },
+    sendInvitation: async (message) => sent.push(message),
+  });
+  const password = 'invite-test-password';
+  const owner = (await call('/register', null, { email: 'owner@example.net', password })).token;
+  const other = (await call('/register', null, { email: 'other@example.net', password })).token;
+  const store = await call('/stores', owner, { name: 'Testbod' });
+  const path = '/stores/' + store.id;
+  const email = 'invited@example.net';
+  assert.equal((await call('/stores', owner)).emailInvitations, true);
+  await call(path + '/invite/email', other, { email }, 404);
+  await call(path + '/invite/email', owner, { email: email.toUpperCase() });
+  const [mail] = sent;
+  assert.equal(mail.email, email);
+  const link = new URL(mail.link);
+  assert.equal(link.pathname, '/invite');
+  assert.equal(link.search, '');
+  const token = link.hash.slice(1);
+  await call('/join/email', other, { token }, 403);
+  await call('/join/email', null, { token }, 401);
+  const recipient = (await call('/register', null, { email, password })).token;
+  assert.deepEqual(await call('/join/email', recipient, { token }), store);
+  assert.deepEqual(await call('/join/email', recipient, { token }), store);
+  assert.equal((await call('/stores', recipient)).stores[0].name, 'Testbod');
+  const member = (await call(path + '/members', owner)).members.find((user) => user.email === email);
+  await call(path + '/members/remove', owner, { userId: member.id });
+  await call('/join/email', recipient, { token }, 404);
+  assert.equal((await call('/.well-known/assetlinks.json'))[0].target.sha256_cert_fingerprints[0], fingerprint);
+  assert.equal((await call('/.well-known/apple-app-site-association')).applinks.details[0].appID, 'ABCDE12345.no.arildb.matbod');
 });
 
 test('admins can log out, suspend and reset accounts without exposing password hashes', async (t) => {

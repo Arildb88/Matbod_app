@@ -91,6 +91,8 @@ Ved innlegging bruker Matbod først varenavnet som allerede er lagret i boden. F
 
 Matbod kan vise et lite katalogbilde fra Open Food Facts. Brukere kan foreslå et eget bilde når varen mangler bilde. Matbod lagrer opplastinger i den eksisterende SQLite-databasen som JPEG på maks 256 × 256 piksler og 64 KiB. Godkjente bilder deles etter strekkode. Bilder uten strekkode deles bare innen samme bod.
 
+Appen henter godkjente Matbod-bilder som JPEG og mellomlagrer opptil 128 miniatyrer på enheten i opptil sju dager. Det utgjør maksimalt ca. 8 MiB for bildefilene. Operativsystemet eller nettleseren kan frigjøre plassen tidligere. Innloggingsøkten avgrenser hvilke mellomlagrede bilder appen kan gjenbruke. Katalogbilder hentes direkte fra Open Food Facts og bruker plattformens vanlige bildemellomlager.
+
 Opprett og logg inn på din egen Matbod-konto før du gir den tilgang til **Husstand → Bildemoderering**. Kjør på serveren etter at den nye containeren er startet, og bruk e-postadressen til kontoen din:
 
 ```sh
@@ -135,6 +137,26 @@ sudo docker compose exec matbod node image-admin.mjs grant 'din-epost@example.no
 Last inn appen på nytt og åpne **Husstand → Administrasjon**. Der kan du søke opp brukere, avslutte alle økter, sperre eller gjenåpne kontoer og nullstille Matbod-passord. Sperring lar konto og boddata ligge i databasen. Administratorkontoer kan ikke sperres eller nullstilles fra panelet. Bruk `revoke` med rollen `app` for å fjerne tilgangen fra serveren.
 
 Ved passordresetting gir du den genererte engangskoden privat til kontoeieren. Koden varer i én time og kan brukes under **Bruk tilbakestillingskode** på innloggingssiden. Kontoer uten Matbod-passord bruker passordgjenoppretting hos innloggingsleverandøren.
+
+## Invitasjoner på e-post
+
+E-post er valgfritt. Legg inn innstillingene fra e-postleverandøren i `.env` på serveren. Bruk en avsender som SMTP-kontoen har lov til å sende fra.
+
+```dotenv
+MATBOD_PUBLIC_URL=https://matbod.tempo100.eu
+MATBOD_SMTP_HOST=smtp.example.no
+MATBOD_SMTP_PORT=587
+MATBOD_SMTP_USER=matbod@example.no
+MATBOD_SMTP_PASSWORD=passord-fra-epostleverandoren
+MATBOD_SMTP_FROM=matbod@example.no
+```
+
+Start den oppdaterte containeren. Bodens eier får da valget **Send invitasjon på e-post** eller **Vis invitasjonskode**. E-postlenken varer i sju dager og må brukes med e-postadressen den ble sendt til. Mottakeren kan bli med i nettversjonen med en gang. Ved senere innlogging i den installerte appen vises boden på samme konto.
+
+For å åpne invitasjonslenker direkte i en installert app må utgivelsen være signert og domeneassosiasjonen satt opp. For Android setter du `MATBOD_ANDROID_CERT_FINGERPRINTS` til SHA-256-fingeravtrykket fra Play-appsigneringen eller sertifikatet som signerer APK-en du distribuerer. Skill flere avtrykk med komma. For iOS setter du `MATBOD_IOS_APP_ID` til `TEAMID.no.arildb.matbod` og aktiverer Associated Domains i Apple-profilen. Serveren publiserer dokumentene under `/.well-known/`. Valgfrie `MATBOD_ANDROID_DOWNLOAD_URL` og `MATBOD_IOS_DOWNLOAD_URL` viser lenker til distribusjonskanalene på innloggingssiden som åpnes fra invitasjonen.
+
+- [Android App Links](https://developer.android.com/training/app-links/troubleshoot)
+- [Apple Associated Domains](https://developer.apple.com/documentation/xcode/supporting-associated-domains)
 
 ## Personvernside i Docker
 

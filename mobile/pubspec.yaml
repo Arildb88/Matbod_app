@@ -13,6 +13,8 @@ dependencies:
     sdk: flutter
   flutter_secure_storage: ^10.0.0
   http: ^1.6.0
+  crypto: ^3.0.8
+  path_provider: ^2.1.6
   url_launcher: ^6.3.2
   web: ^1.1.2
   mobile_scanner: ^7.5.0

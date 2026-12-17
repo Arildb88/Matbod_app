@@ -92,7 +92,7 @@ export function createImages({ db, get, all, run, transaction, HttpError, env, c
   const admin = (userId) => isAppAdmin(userId) || Boolean(get('SELECT 1 FROM image_admins WHERE user_id = ?', userId));
   const key = (storeId, barcode) => barcode.startsWith('#manual:') ? `#store:${storeId}:${barcode}` : barcode;
   const pending = (productKey) => get("SELECT id FROM product_images WHERE product_key = ? AND status = 'pending'", productKey);
-  const published = (productKey) => get("SELECT id FROM product_images WHERE product_key = ? AND status = 'published'", productKey);
+  const published = (productKey) => get("SELECT id, origin FROM product_images WHERE product_key = ? AND status = 'published'", productKey);
   const catalogChecks = new Map();
   let uploads = 0;
   let timer;
@@ -265,13 +265,24 @@ export function createImages({ db, get, all, run, transaction, HttpError, env, c
       SELECT 1 FROM product_images WHERE product_key = ? AND submitted_by = ?
       AND ai_state = 'block' AND created_at > ?
     `, productKey, userId, Date.now() - 86_400_000);
+    const current = published(productKey);
     return {
-      imageId: published(productKey)?.id ?? null,
+      imageId: current?.id ?? null,
+      imageOrigin: current?.origin ?? null,
       pendingImageId: waiting?.submitted_by === userId ? waiting.id : null,
       imagePending: Boolean(waiting),
       imageAiState: waiting?.submitted_by === userId ? waiting.ai_state : failed ? 'block' : null,
     };
   }
 
-  return { admin, key, upload, report, addCatalogPhoto, moderation, moderate, view, details, stop };
+  function thumbnailFor(id, userId) {
+    const image = get("SELECT product_key, bytes FROM product_images WHERE id = ? AND origin = 'upload' AND status = 'published'", id);
+    const storeId = /^#store:(\d+):/.exec(image?.product_key ?? '')?.[1];
+    if (!image?.bytes || (storeId && !get('SELECT 1 FROM members WHERE store_id = ? AND user_id = ?', Number(storeId), userId))) {
+      throw new HttpError(404, 'Fant ikke varebildet.');
+    }
+    return Buffer.from(image.bytes);
+  }
+
+  return { admin, key, upload, report, addCatalogPhoto, moderation, moderate, view, details, thumbnailFor, stop };
 }

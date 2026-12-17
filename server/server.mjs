@@ -9,6 +9,7 @@ import { createOAuth } from './oauth.mjs';
 import { createProductCatalog } from './catalog.mjs';
 import { privacyPage } from './privacy.mjs';
 import { createImages, imageRequestLimit } from './images.mjs';
+import { appLinkDocument, createInvitationMail } from './invitations.mjs';
 
 const derive = promisify(scrypt);
 const token = () => randomBytes(32).toString('base64url');
@@ -86,9 +87,12 @@ async function readJson(request, limit = 16384) {
   throw new HttpError(400, 'Kunne ikke lese forespørselen.');
 }
 
-export function createMatbod({ database = ':memory:', env = process.env, exchangeOAuth, fetchProduct, screenImage } = {}) {
+export function createMatbod({ database = ':memory:', env = process.env, exchangeOAuth, fetchProduct, screenImage, sendInvitation } = {}) {
   const oauth = createOAuth(env, HttpError, exchangeOAuth);
   const catalog = createProductCatalog({ fetchProduct });
+  const invitationMail = createInvitationMail(env, sendInvitation);
+  const publicOrigin = publicLink(env.MATBOD_PUBLIC_URL);
+  const emailInvitations = Boolean(publicOrigin && invitationMail.configured);
   const deletionUrl = publicLink(env.MATBOD_DELETION_URL) ??
     (publicLink(env.MATBOD_PUBLIC_URL) &&
       `${env.MATBOD_PUBLIC_URL.replace(/\/+$/, '')}/delete-account`);
@@ -178,6 +182,13 @@ export function createMatbod({ database = ':memory:', env = process.env, exchang
       user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
       token_hash TEXT NOT NULL, expires_at INTEGER NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS email_invitations (
+      token_hash TEXT PRIMARY KEY,
+      store_id INTEGER NOT NULL REFERENCES stores(id) ON DELETE CASCADE,
+      recipient TEXT NOT NULL, issued_at INTEGER NOT NULL, expires_at INTEGER NOT NULL,
+      accepted INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS email_invitations_by_store ON email_invitations(store_id, issued_at);
   `);
   const isAppAdmin = (userId) => Boolean(get('SELECT 1 FROM app_admins WHERE user_id = ?', userId));
   const suspended = (userId) => Boolean(get('SELECT 1 FROM account_suspensions WHERE user_id = ?', userId));
@@ -456,8 +467,10 @@ export function createMatbod({ database = ':memory:', env = process.env, exchang
         return;
       }
       run('UPDATE stores SET owner_id = ?, invite_hash = NULL, invite_expires_at = NULL WHERE id = ?', next, storeId);
+      run('DELETE FROM email_invitations WHERE store_id = ?', storeId);
     }
     run('DELETE FROM members WHERE store_id = ? AND user_id = ?', storeId, userId);
+    run('DELETE FROM email_invitations WHERE store_id = ? AND recipient = (SELECT email FROM users WHERE id = ?)', storeId, userId);
   }
 
   function deleteAccount(userId) {
@@ -466,6 +479,7 @@ export function createMatbod({ database = ':memory:', env = process.env, exchang
         leaveStore(store.id, userId, userId);
       }
       run('DELETE FROM members WHERE user_id = ?', userId);
+      run('DELETE FROM email_invitations WHERE recipient = (SELECT email FROM users WHERE id = ?)', userId);
       run('DELETE FROM identities WHERE user_id = ?', userId);
       run('DELETE FROM sessions WHERE user_id = ?', userId);
       run("DELETE FROM product_images WHERE submitted_by = ? AND status = 'pending'", userId);
@@ -516,6 +530,11 @@ export function createMatbod({ database = ':memory:', env = process.env, exchang
     const path = url.pathname;
     const method = request.method;
     if (method === 'GET' && path === '/health') return { ok: true };
+    if (method === 'GET' && ['/.well-known/assetlinks.json', '/.well-known/apple-app-site-association'].includes(path)) {
+      const document = appLinkDocument(path, env);
+      if (!document) throw new HttpError(404, 'Appkoblingen er ikke satt opp.');
+      return document;
+    }
     if (['GET', 'HEAD'].includes(method) && ['/privacy', '/privacy/'].includes(path)) {
       if (!privacy) throw new HttpError(503, 'Personvernsiden mangler kontaktinformasjon.');
       return { page: privacy, type: 'text/html', privacy: true };
@@ -539,6 +558,8 @@ export function createMatbod({ database = ':memory:', env = process.env, exchang
         providers: oauth.available,
         privacyUrl,
         deletionUrl,
+        androidDownloadUrl: publicLink(env.MATBOD_ANDROID_DOWNLOAD_URL),
+        iosDownloadUrl: publicLink(env.MATBOD_IOS_DOWNLOAD_URL),
       };
     }
     if (method === 'POST' && path === '/oauth/start') return oauth.start(body.provider);
@@ -565,6 +586,8 @@ export function createMatbod({ database = ':memory:', env = process.env, exchang
     }
     const preview = /^\/product-images\/(\d+)$/.exec(path);
     if (method === 'GET' && preview) return images.view(countId(Number(preview[1])), user.id);
+    const thumbnail = /^\/product-images\/(\d+)\/thumbnail$/.exec(path);
+    if (method === 'GET' && thumbnail) return { thumbnail: images.thumbnailFor(countId(Number(thumbnail[1])), user.id) };
     if (path === '/admin/product-images') {
       if (!images.admin(user.id)) throw new HttpError(403, 'Du har ikke tilgang til bildemoderering.');
       if (method === 'GET') return { images: images.moderation() };
@@ -628,7 +651,7 @@ export function createMatbod({ database = ':memory:', env = process.env, exchang
     if (method === 'GET' && path === '/stores') {
       return {
         email: user.email, expiryWarningDays: user.expiry_warning_days, stores: userStores(user.id),
-        imageAdmin: images.admin(user.id), appAdmin: isAppAdmin(user.id),
+        imageAdmin: images.admin(user.id), appAdmin: isAppAdmin(user.id), emailInvitations,
       };
     }
     if (method === 'POST' && path === '/stores') {
@@ -655,8 +678,30 @@ export function createMatbod({ database = ':memory:', env = process.env, exchang
         return store;
       });
     }
+    if (method === 'POST' && path === '/join/email') {
+      const invite = label(body.token, 'invitasjonslenke', 43);
+      if (!/^[A-Za-z0-9_-]{43}$/.test(invite)) throw new HttpError(400, 'Invitasjonslenken er ugyldig.');
+      return transaction(() => {
+        const id = digest(invite);
+        const row = get(`
+          SELECT i.store_id AS id, i.recipient, i.accepted
+          FROM email_invitations i WHERE i.token_hash = ? AND i.expires_at > ?
+        `, id, Date.now());
+        if (!row) throw new HttpError(404, 'Invitasjonen er utløpt eller ugyldig.');
+        if (row.recipient !== user.email) throw new HttpError(403, 'Logg inn med e-postadressen invitasjonen ble sendt til.');
+        if (row.accepted) {
+          if (!get('SELECT 1 FROM members WHERE store_id = ? AND user_id = ?', row.id, user.id)) {
+            throw new HttpError(404, 'Invitasjonen er allerede brukt.');
+          }
+        } else {
+          addMember(row.id, user.id);
+          run('UPDATE email_invitations SET accepted = 1 WHERE token_hash = ?', id);
+        }
+        return { id: row.id };
+      });
+    }
 
-    const match = /^\/stores\/(\d+)\/(snapshot|invite|leave|members|members\/remove|product-lookup|product-images\/(?:catalog|upload|report)|stock\/(?:add|take|ignore-expiry)|minimum|restock|lists|items|items\/\d+)$/.exec(path);
+    const match = /^\/stores\/(\d+)\/(snapshot|invite|invite\/email|leave|members|members\/remove|product-lookup|product-images\/(?:catalog|upload|report)|stock\/(?:add|take|ignore-expiry)|minimum|restock|lists|items|items\/\d+)$/.exec(path);
     if (!match) throw new HttpError(404, 'Fant ikke siden.');
     const storeId = Number(match[1]);
     const action = match[2];
@@ -720,6 +765,7 @@ export function createMatbod({ database = ':memory:', env = process.env, exchang
             throw new HttpError(404, 'Fant ikke medlemmet.');
           }
           run('UPDATE stores SET invite_hash = NULL, invite_expires_at = NULL WHERE id = ?', storeId);
+          run('DELETE FROM email_invitations WHERE store_id = ? AND recipient = (SELECT email FROM users WHERE id = ?)', storeId, id);
           return {};
         });
       }
@@ -733,6 +779,34 @@ export function createMatbod({ database = ':memory:', env = process.env, exchang
           digest(code), Date.now() + 86400_000, storeId,
         );
         return { code: code.match(/.{5}/g).join('-') };
+      }
+      case 'invite/email': {
+        if (store.owner_id !== user.id) throw new HttpError(403, 'Bodens eier kan invitere medlemmer.');
+        if (!emailInvitations) throw new HttpError(503, 'E-postutsending er ikke satt opp.');
+        const email = label(body.email, 'e-post', 254).toLowerCase();
+        if (!validEmail(email) || /[,;<>:()]/.test(email)) throw new HttpError(400, 'Bruk en gyldig e-postadresse.');
+        const name = get('SELECT name FROM stores WHERE id = ?', storeId).name;
+        const secret = token();
+        const id = digest(secret);
+        transaction(() => {
+          if (get(`
+            SELECT COUNT(*) AS total FROM email_invitations WHERE store_id = ? AND issued_at > ?
+          `, storeId, Date.now() - 3_600_000).total >= 15) {
+            throw new HttpError(429, 'For mange invitasjoner den siste timen.');
+          }
+          const now = Date.now();
+          run('DELETE FROM email_invitations WHERE expires_at <= ?', now);
+          run('INSERT INTO email_invitations (token_hash, store_id, recipient, issued_at, expires_at) VALUES (?, ?, ?, ?, ?)',
+            id, storeId, email, now, now + 7 * 86_400_000);
+        });
+        const link = new URL('/invite', publicOrigin);
+        link.hash = secret;
+        try {
+          await invitationMail.send({ email, name, link: link.href });
+        } catch {
+          throw new HttpError(502, 'E-postserveren bekreftet ikke at invitasjonen ble sendt. Prøv igjen eller bruk invitasjonskode.');
+        }
+        return {};
       }
       case 'stock/add': {
         const code = body.barcode == null
@@ -878,6 +952,14 @@ export function createMatbod({ database = ':memory:', env = process.env, exchang
           : "default-src 'none'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'",
       });
       response.end(request.method === 'HEAD' ? undefined : body);
+      return;
+    }
+    if (payload.thumbnail) {
+      response.writeHead(200, {
+        'Content-Type': 'image/jpeg', 'Cache-Control': 'private, no-store',
+        'X-Content-Type-Options': 'nosniff',
+      });
+      response.end(payload.thumbnail);
       return;
     }
     response.writeHead(status, {

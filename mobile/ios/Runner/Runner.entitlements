@@ -4,5 +4,9 @@
 <dict>
   <key>keychain-access-groups</key>
   <array/>
+  <key>com.apple.developer.associated-domains</key>
+  <array>
+    <string>applinks:matbod.tempo100.eu</string>
+  </array>
 </dict>
 </plist>

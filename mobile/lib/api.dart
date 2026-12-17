@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
@@ -72,6 +73,34 @@ class MatbodApi {
   Future<Json> post(String path, [Json body = const {}]) =>
       _request('POST', path, body);
 
+  Future<Uint8List> productThumbnail(int id) async {
+    final client = http.Client();
+    try {
+      return await (() async {
+        final request = http.Request(
+          'GET',
+          base.replace(path: '${base.path}/product-images/$id/thumbnail'),
+        )..followRedirects = false;
+        if (token != null) request.headers['Authorization'] = 'Bearer $token';
+        final response = await client.send(request);
+        if (response.statusCode != 200 ||
+            response.headers['content-type'] != 'image/jpeg' ||
+            (response.contentLength ?? 0) > 65536) {
+          throw const ApiError('Kunne ikke hente varebildet.');
+        }
+        final bytes = await response.stream.toBytes();
+        if (bytes.length > 65536) {
+          throw const ApiError('Kunne ikke hente varebildet.');
+        }
+        return bytes;
+      })().timeout(const Duration(seconds: 10));
+    } on Exception {
+      throw const ApiError('Kunne ikke hente varebildet.');
+    } finally {
+      client.close();
+    }
+  }
+
   Future<Json> lookupProduct(String storePath, String barcode) =>
       _request('GET', '$storePath/product-lookup', null, {'barcode': barcode});
 
@@ -115,7 +144,13 @@ class MatbodApi {
         }
         return data;
       })().timeout(
-        Duration(seconds: path.endsWith('/product-images/upload') ? 30 : 10),
+        Duration(
+          seconds:
+              path.endsWith('/product-images/upload') ||
+                  path.endsWith('/invite/email')
+              ? 35
+              : 10,
+        ),
       );
     } on ApiError {
       rethrow;

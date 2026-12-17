@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/services.dart';
 import 'package:cupertino_ui/cupertino_ui.dart'
     show GlobalCupertinoLocalizations;
@@ -23,6 +24,27 @@ const _canvas = Color(0xFFF6F5EE);
 const _storage = FlutterSecureStorage();
 const _externalScannerKey = 'external_scanner_enabled';
 const _defaultServer = String.fromEnvironment('MATBOD_API_URL');
+const _invitationStorageKey = 'pending_email_invitation';
+const _invitationHost = 'matbod.tempo100.eu';
+
+typedef _Invitation = ({String code, String address});
+
+_Invitation? _readInvitation(Uri uri) {
+  if (uri.path != '/invite' ||
+      !RegExp(r'^[A-Za-z0-9_-]{43}$').hasMatch(uri.fragment)) {
+    return null;
+  }
+  final origin = !uri.hasAuthority
+      ? 'https://$_invitationHost'
+      : uri.scheme == 'https' &&
+            uri.userInfo.isEmpty &&
+            (uri.host == _invitationHost ||
+                (kIsWeb && uri.origin == Uri.base.origin))
+      ? uri.origin
+      : null;
+  if (origin == null) return null;
+  return (code: uri.fragment, address: '$origin/api');
+}
 
 class MatbodApp extends StatefulWidget {
   const MatbodApp({super.key});
@@ -31,26 +53,99 @@ class MatbodApp extends StatefulWidget {
   State<MatbodApp> createState() => _MatbodAppState();
 }
 
-class _MatbodAppState extends State<MatbodApp> {
+class _MatbodAppState extends State<MatbodApp> with WidgetsBindingObserver {
   MatbodApi? _api;
   String _address = _defaultServer;
   bool _starting = true;
+  _Invitation? _invitation;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    final initial = kIsWeb
+        ? Uri.base
+        : Uri.tryParse(
+            WidgetsBinding.instance.platformDispatcher.defaultRouteName,
+          );
+    if (initial != null) _invitation = _readInvitation(initial);
     unawaited(_restore());
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  Future<bool> didPushRouteInformation(
+    RouteInformation routeInformation,
+  ) async {
+    final invitation = _readInvitation(routeInformation.uri);
+    if (invitation == null) return false;
+    setState(() {
+      _invitation = invitation;
+      if (_address != invitation.address) {
+        _address = invitation.address;
+        _api = null;
+      }
+    });
+    await _rememberInvitation();
+    return true;
+  }
+
+  Future<void> _rememberInvitation() async {
+    final invitation = _invitation;
+    try {
+      if (invitation == null) {
+        await _storage.delete(key: _invitationStorageKey);
+      } else {
+        await _storage.write(
+          key: _invitationStorageKey,
+          value: Uri.parse(invitation.address)
+              .replace(path: '/invite', fragment: invitation.code)
+              .toString(),
+        );
+      }
+    } on Exception {
+      // The active invite remains available in this app session.
+    }
+  }
+
+  void _clearInvitation(String code) {
+    if (_invitation?.code != code) return;
+    setState(() => _invitation = null);
+    unawaited(_rememberInvitation());
+    if (kIsWeb && Uri.base.path == '/invite') {
+      unawaited(
+        SystemNavigator.routeInformationUpdated(
+          uri: Uri(path: '/'),
+          replace: true,
+        ),
+      );
+    }
   }
 
   Future<void> _restore() async {
     try {
       _address = await _storage.read(key: 'server') ?? _defaultServer;
+      final saved = await _storage.read(key: _invitationStorageKey);
+      final savedUri = saved == null ? null : Uri.tryParse(saved);
+      if (savedUri != null) _invitation ??= _readInvitation(savedUri);
+      final invitedAddress = _invitation?.address;
       final token = await _storage.read(key: 'session');
-      if (token != null) {
+      if (token != null &&
+          (invitedAddress == null || invitedAddress == _address)) {
         _api = MatbodApi(MatbodApi.parseAddress(_address), token: token);
       }
+      if (invitedAddress != null) _address = invitedAddress;
     } on Exception {
       _api = null;
+    }
+    if (_invitation case final invitation?) {
+      _address = invitation.address;
+      unawaited(_rememberInvitation());
     }
     if (mounted) setState(() => _starting = false);
   }
@@ -87,6 +182,7 @@ class _MatbodAppState extends State<MatbodApp> {
         .copyWith(surface: _canvas, primary: _pine);
     return MaterialApp(
       title: 'Matbod',
+      initialRoute: '/',
       debugShowCheckedModeBanner: false,
       locale: const Locale('nb'),
       supportedLocales: const [Locale('nb'), Locale('en')],
@@ -117,16 +213,34 @@ class _MatbodAppState extends State<MatbodApp> {
       home: _starting
           ? const Scaffold(body: Center(child: CircularProgressIndicator()))
           : _api == null
-          ? SignInPage(address: _address, onLogin: _login)
-          : HomePage(api: _api!, onLogout: _logout),
+          ? SignInPage(
+              key: ValueKey(_address),
+              address: _address,
+              onLogin: _login,
+              invited: _invitation != null,
+            )
+          : HomePage(
+              api: _api!,
+              onLogout: _logout,
+              invitationCode: _api?.base.toString() == _invitation?.address
+                  ? _invitation?.code
+                  : null,
+              onInvitationDone: _clearInvitation,
+            ),
     );
   }
 }
 
 class SignInPage extends StatefulWidget {
-  const SignInPage({super.key, required this.address, required this.onLogin});
+  const SignInPage({
+    super.key,
+    required this.address,
+    required this.onLogin,
+    this.invited = false,
+  });
   final String address;
   final Future<void> Function(Uri, String) onLogin;
+  final bool invited;
 
   @override
   State<SignInPage> createState() => _SignInPageState();
@@ -291,7 +405,9 @@ class _SignInPageState extends State<SignInPage> {
               ),
               const SizedBox(height: 8),
               Text(
-                _register
+                widget.invited
+                    ? 'Logg inn eller opprett konto med e-postadressen som mottok invitasjonen.'
+                    : _register
                     ? 'Opprett en konto for å dele bod og handlelister.'
                     : 'Logg inn for å åpne boden din.',
               ),
@@ -425,6 +541,20 @@ class _SignInPageState extends State<SignInPage> {
                       : () => setState(() => _showServer = true),
                   child: const Text('Endre serveradresse'),
                 ),
+              if (kIsWeb && widget.invited)
+                for (final entry in {
+                  'androidDownloadUrl': 'Last ned Matbod for Android',
+                  'iosDownloadUrl': 'Last ned Matbod for iPhone',
+                }.entries)
+                  if (_options[entry.key] case final String url)
+                    TextButton(
+                      onPressed: _busy
+                          ? null
+                          : () async {
+                              await openPublicPage(url);
+                            },
+                      child: Text(entry.value),
+                    ),
             ],
           ),
         ),
@@ -461,9 +591,17 @@ _ExpiryWarning? _expiryWarning(String? date, DateTime today, int warningDays) {
 }
 
 class HomePage extends StatefulWidget {
-  const HomePage({super.key, required this.api, required this.onLogout});
+  const HomePage({
+    super.key,
+    required this.api,
+    required this.onLogout,
+    this.invitationCode,
+    this.onInvitationDone,
+  });
   final MatbodApi api;
   final Future<void> Function({bool revoke}) onLogout;
+  final String? invitationCode;
+  final void Function(String code)? onInvitationDone;
 
   @override
   State<HomePage> createState() => _HomePageState();
@@ -488,6 +626,7 @@ class _HomePageState extends State<HomePage> {
   bool _externalScanner = false;
   bool _imageAdmin = false;
   bool _appAdmin = false;
+  bool _emailInvitations = false;
   bool _scannerPreferenceReady = false;
 
   String get _storePath => '/stores/${_store!['id']}';
@@ -630,6 +769,7 @@ class _HomePageState extends State<HomePage> {
         _email = result['email'] as String;
         _imageAdmin = result['imageAdmin'] == true;
         _appAdmin = result['appAdmin'] == true;
+        _emailInvitations = result['emailInvitations'] == true;
         _expiryWarningDays =
             result['expiryWarningDays'] as int? ?? _defaultExpiryWarningDays;
         _stores = stores;
@@ -727,6 +867,42 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> _invite(int storeId, BuildContext pageContext) async {
+    if (_emailInvitations) {
+      final viaEmail = await showDialog<bool>(
+        context: pageContext,
+        builder: (context) => SimpleDialog(
+          title: const Text('Inviter til boden'),
+          children: [
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Send invitasjon på e-post'),
+            ),
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Vis invitasjonskode'),
+            ),
+          ],
+        ),
+      );
+      if (!pageContext.mounted || viaEmail == null) return;
+      if (viaEmail) {
+        final email = await showDialog<String>(
+          context: pageContext,
+          builder: (_) => const _TextDialog(
+            title: 'Send invitasjon',
+            label: 'E-postadresse',
+            initial: '',
+            number: false,
+          ),
+        );
+        if (email == null || !pageContext.mounted) return;
+        await widget.api.post('/stores/$storeId/invite/email', {
+          'email': email,
+        });
+        if (pageContext.mounted) _notify('Invitasjonen er sendt.');
+        return;
+      }
+    }
     final result = await widget.api.post('/stores/$storeId/invite');
     if (!pageContext.mounted) return;
     final code = result['code'] as String;
@@ -1247,6 +1423,7 @@ class _HomePageState extends State<HomePage> {
         leading: ProductThumbnail(
           api: widget.api,
           imageId: imageId ?? privateImageId,
+          cacheUpload: product['imageOrigin'] == 'upload',
           productId: productId,
           catalogPath: findCatalogImage
               ? '$_storePath/product-images/catalog'
@@ -1283,6 +1460,7 @@ class _HomePageState extends State<HomePage> {
             ProductThumbnail(
               api: widget.api,
               imageId: imageId,
+              cacheUpload: product['imageOrigin'] == 'upload',
               size: 88,
               showSource: true,
             ),
@@ -1518,7 +1696,48 @@ class _HomePageState extends State<HomePage> {
     child: ListView(
       physics: const AlwaysScrollableScrollPhysics(),
       padding: const EdgeInsets.fromLTRB(18, 8, 18, 24),
-      children: [if (_error != null) _errorNotice(), ...children],
+      children: [
+        if (_error != null) _errorNotice(),
+        if (widget.invitationCode case final String code)
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text('Du har en invitasjon til en bod'),
+                  Wrap(
+                    spacing: 8,
+                    children: [
+                      FilledButton(
+                        onPressed: _writing
+                            ? null
+                            : () => _write(() async {
+                                final result = await widget.api.post(
+                                  '/join/email',
+                                  {'token': code},
+                                );
+                                if (!mounted) return;
+                                widget.onInvitationDone?.call(code);
+                                await _loadStores(result['id'] as int);
+                                if (mounted) setState(() => _tab = 0);
+                              }),
+                        child: const Text('Bli med i boden'),
+                      ),
+                      TextButton(
+                        onPressed: _writing
+                            ? null
+                            : () => widget.onInvitationDone?.call(code),
+                        child: const Text('Avvis'),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ...children,
+      ],
     ),
   );
 
@@ -1654,6 +1873,14 @@ class _HomePageState extends State<HomePage> {
         ),
       ),
       actions: [
+        if (_appAdmin)
+          IconButton(
+            tooltip: 'Administrasjon',
+            icon: const Icon(Icons.admin_panel_settings_outlined),
+            onPressed: () => Navigator.of(context).push<void>(
+              MaterialPageRoute(builder: (_) => AdminPage(api: widget.api)),
+            ),
+          ),
         if (_store != null)
           IconButton(
             onPressed: _refresh,

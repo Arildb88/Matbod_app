@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'api.dart';
+import 'thumbnail_cache.dart';
 
 Future<Uint8List?> pickProductImage(BuildContext context) async {
   final source = await showModalBottomSheet<ImageSource>(
@@ -82,6 +83,7 @@ class ProductThumbnail extends StatefulWidget {
     this.catalogPath,
     this.productId,
     this.showSource = false,
+    this.cacheUpload = false,
   });
 
   final MatbodApi api;
@@ -91,6 +93,7 @@ class ProductThumbnail extends StatefulWidget {
   final String? catalogPath;
   final int? productId;
   final bool showSource;
+  final bool cacheUpload;
 
   @override
   State<ProductThumbnail> createState() => _ProductThumbnailState();
@@ -112,6 +115,7 @@ class _ProductThumbnailState extends State<ProductThumbnail> {
     super.didUpdateWidget(oldWidget);
     if (widget.api != oldWidget.api ||
         widget.imageId != oldWidget.imageId ||
+        widget.cacheUpload != oldWidget.cacheUpload ||
         widget.catalogPath != oldWidget.catalogPath) {
       _load();
     }
@@ -127,6 +131,15 @@ class _ProductThumbnailState extends State<ProductThumbnail> {
   }
 
   Future<_ImageContent> _readImage(int id) async {
+    if (widget.api.token case final String session when widget.cacheUpload) {
+      final bytes = await cachedThumbnail(
+        widget.api.base.toString(),
+        session,
+        id,
+        () => widget.api.productThumbnail(id),
+      );
+      return (bytes: bytes, url: null);
+    }
     final image = await widget.api.get('/product-images/$id');
     final data = image['data'] as String?;
     return (
