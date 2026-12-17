@@ -10,7 +10,77 @@ import 'scanner_focus.dart'
 
 enum ScanSource { camera, external }
 
-enum ScanMode { add, take, choose }
+enum ScanMode { add, take }
+
+bool _isRetailBarcode(String code) {
+  if (!RegExp(r'^(?:\d{8}|\d{12,14})$').hasMatch(code)) return false;
+  var sum = 0;
+  for (var offset = 0; offset < code.length; offset++) {
+    sum +=
+        (code.codeUnitAt(code.length - 1 - offset) - 48) *
+        (offset.isEven ? 1 : 3);
+  }
+  return sum % 10 == 0;
+}
+
+class BarcodeKeyboardInput {
+  BarcodeKeyboardInput(this.onBarcode);
+
+  final bool Function(String barcode) onBarcode;
+  String _buffer = '';
+  Duration? _lastKey;
+  Timer? _idle;
+
+  void clear() {
+    _idle?.cancel();
+    _buffer = '';
+    _lastKey = null;
+  }
+
+  bool handle(KeyEvent event) {
+    if (event is! KeyDownEvent) return false;
+    final keyboard = HardwareKeyboard.instance;
+    if (keyboard.isControlPressed ||
+        keyboard.isAltPressed ||
+        keyboard.isMetaPressed) {
+      clear();
+      return false;
+    }
+    final elapsed = event.timeStamp - (_lastKey ?? event.timeStamp);
+    final key = event.logicalKey;
+    if (key == LogicalKeyboardKey.enter ||
+        key == LogicalKeyboardKey.numpadEnter ||
+        key == LogicalKeyboardKey.tab) {
+      final code = _buffer;
+      clear();
+      return elapsed <= const Duration(milliseconds: 400) &&
+          code.length >= 3 &&
+          code.length <= 64 &&
+          onBarcode(normalizeBarcode(code));
+    }
+    if (key == LogicalKeyboardKey.shiftLeft ||
+        key == LogicalKeyboardKey.shiftRight) {
+      return false;
+    }
+    final char = event.character;
+    if (char == null || !RegExp(r'^[0-9A-Za-z._-]$').hasMatch(char)) {
+      clear();
+      return false;
+    }
+    if (elapsed > const Duration(milliseconds: 100)) clear();
+    _lastKey = event.timeStamp;
+    if (_buffer.length <= 64) _buffer += char;
+    _idle?.cancel();
+    if (_isRetailBarcode(_buffer)) {
+      _idle = Timer(const Duration(milliseconds: 400), () {
+        final code = _buffer;
+        clear();
+        onBarcode(normalizeBarcode(code));
+      });
+    }
+    return false;
+  }
+}
 
 class ScannerPage extends StatefulWidget {
   const ScannerPage({
@@ -142,14 +212,7 @@ class _ScannerPageState extends State<ScannerPage> {
   void _scheduleRetailCode(String raw) {
     _idle?.cancel();
     final code = raw.trim();
-    if (!RegExp(r'^(?:\d{8}|\d{12,14})$').hasMatch(code)) return;
-    var sum = 0;
-    for (var offset = 0; offset < code.length; offset++) {
-      sum +=
-          (code.codeUnitAt(code.length - 1 - offset) - 48) *
-          (offset.isEven ? 1 : 3);
-    }
-    if (sum % 10 != 0) return;
+    if (!_isRetailBarcode(code)) return;
     _idle = Timer(const Duration(milliseconds: 400), () {
       if (mounted && !_editing) _submitExternal(code);
     });
@@ -232,7 +295,6 @@ class _ScannerPageState extends State<ScannerPage> {
     final action = switch (widget.mode) {
       ScanMode.add => 'Legg inn vare',
       ScanMode.take => 'Ta ut vare',
-      ScanMode.choose => 'Skann vare',
     };
     return PopScope(
       canPop: !_handling,
@@ -367,8 +429,6 @@ class _ScannerPageState extends State<ScannerPage> {
                     'Skann strekkoden for å registrere antall og utløpsdato.',
                   ScanMode.take =>
                     'Ett skann tar ut én enhet med tidligste utløpsdato.',
-                  ScanMode.choose =>
-                    'Skann strekkoden for å velge hva du vil gjøre med varen.',
                 }),
                 if (_handling) ...[
                   const SizedBox(height: 16),

@@ -441,6 +441,7 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage> {
   final _productSearch = TextEditingController();
+  late final _barcodeInput = BarcodeKeyboardInput(_receiveBarcode);
   List<Json> _stores = [];
   Json? _store;
   Pantry _pantry = const Pantry.empty();
@@ -460,6 +461,7 @@ class _HomePageState extends State<HomePage> {
   @override
   void initState() {
     super.initState();
+    FocusManager.instance.addEarlyKeyEventHandler(_handleBarcodeKey);
     unawaited(_loadStores());
     _poll = Timer.periodic(const Duration(seconds: 4), (_) {
       if (_store != null && !_loading && !_writing && !_polling) {
@@ -471,9 +473,85 @@ class _HomePageState extends State<HomePage> {
 
   @override
   void dispose() {
+    FocusManager.instance.removeEarlyKeyEventHandler(_handleBarcodeKey);
+    _barcodeInput.clear();
     _poll?.cancel();
     _productSearch.dispose();
     super.dispose();
+  }
+
+  bool get _canReceiveBarcode {
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    if (!mounted ||
+        _store == null ||
+        _loading ||
+        _writing ||
+        (lifecycle != null && lifecycle != AppLifecycleState.resumed) ||
+        ModalRoute.of(context)?.isCurrent != true) {
+      return false;
+    }
+    final focus = FocusManager.instance.primaryFocus?.context;
+    return focus?.widget is! EditableText &&
+        focus?.findAncestorWidgetOfExactType<EditableText>() == null;
+  }
+
+  KeyEventResult _handleBarcodeKey(KeyEvent event) {
+    if (!_canReceiveBarcode) {
+      _barcodeInput.clear();
+      return KeyEventResult.ignored;
+    }
+    return _barcodeInput.handle(event)
+        ? KeyEventResult.handled
+        : KeyEventResult.ignored;
+  }
+
+  bool _receiveBarcode(String barcode) {
+    if (!_canReceiveBarcode) return false;
+    final path = _storePath;
+    unawaited(
+      _write(() async {
+        final snapshot = await widget.api.get('$path/snapshot');
+        if (!mounted ||
+            _store == null ||
+            _storePath != path ||
+            ModalRoute.of(context)?.isCurrent != true) {
+          return;
+        }
+        final product = rows(
+          snapshot,
+          'products',
+        ).where((product) => product['barcode'] == barcode).firstOrNull;
+        final quantity = product?['quantity'] as int? ?? 0;
+        final choice = await showDialog<ScanMode>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: Text(product?['name'] as String? ?? 'Skannet vare'),
+            content: Text('Strekkode $barcode\n$quantity stk på lager'),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text('Avbryt'),
+              ),
+              if (quantity > 0)
+                OutlinedButton(
+                  onPressed: () => Navigator.pop(context, ScanMode.take),
+                  child: const Text('Ta ut én'),
+                ),
+              FilledButton(
+                onPressed: () => Navigator.pop(context, ScanMode.add),
+                child: const Text('Legg inn'),
+              ),
+            ],
+          ),
+        );
+        if (!mounted || choice == null) return;
+        final message = choice == ScanMode.take
+            ? await _moveStock(path, {'barcode': barcode}, taking: true)
+            : await _addScanned(context, path, barcode, product);
+        if (message != null) _notify(message);
+      }),
+    );
+    return true;
   }
 
   Future<void> _loadStores([int? preferred]) async {
@@ -665,9 +743,7 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> _scan(ScanMode mode) async {
-    final source = mode == ScanMode.choose
-        ? _StockInput.external
-        : await _chooseScanSource(mode);
+    final source = await _chooseScanSource(mode);
     if (!mounted || source == null || _store == null) return;
     final path = _storePath;
     if (source == _StockInput.manual) {
@@ -687,57 +763,28 @@ class _HomePageState extends State<HomePage> {
           source: source == _StockInput.camera
               ? ScanSource.camera
               : ScanSource.external,
-          onScan: (context, barcode) =>
-              _registerScan(context, path, barcode, mode),
+          onScan: (context, barcode) => mode == ScanMode.take
+              ? _moveStock(path, {'barcode': barcode}, taking: true)
+              : _addScanned(
+                  context,
+                  path,
+                  barcode,
+                  _pantry.products
+                      .where((p) => p['barcode'] == barcode)
+                      .firstOrNull,
+                ),
         ),
       ),
     );
   }
 
-  Future<String?> _registerScan(
+  Future<String?> _addScanned(
     BuildContext context,
     String path,
     String barcode,
-    ScanMode mode,
+    Json? existing,
   ) async {
     final request = <String, dynamic>{'barcode': barcode};
-    if (mode == ScanMode.take) return _moveStock(path, request, taking: true);
-
-    final products = mode == ScanMode.choose
-        ? rows(await widget.api.get('$path/snapshot'), 'products')
-        : _pantry.products;
-    if (!context.mounted) return null;
-    var existing = products.where((p) => p['barcode'] == barcode).firstOrNull;
-    if (mode == ScanMode.choose) {
-      final quantity = existing?['quantity'] as int? ?? 0;
-      final choice = await showDialog<ScanMode>(
-        context: context,
-        builder: (context) => AlertDialog(
-          title: Text(existing?['name'] as String? ?? 'Skannet vare'),
-          content: Text('Strekkode $barcode\n$quantity stk på lager'),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('Avbryt'),
-            ),
-            if (quantity > 0)
-              OutlinedButton(
-                onPressed: () => Navigator.pop(context, ScanMode.take),
-                child: const Text('Ta ut én'),
-              ),
-            FilledButton(
-              onPressed: () => Navigator.pop(context, ScanMode.add),
-              child: const Text('Legg inn'),
-            ),
-          ],
-        ),
-      );
-      if (choice == null || !context.mounted) return null;
-      if (choice == ScanMode.take) {
-        return _moveStock(path, request, taking: true);
-      }
-    }
-
     String? suggestedName;
     if (existing == null) {
       try {
@@ -972,12 +1019,6 @@ class _HomePageState extends State<HomePage> {
             ),
           ),
         ],
-      ),
-      const SizedBox(height: 8),
-      OutlinedButton.icon(
-        onPressed: () => _scan(ScanMode.choose),
-        icon: const Icon(Icons.barcode_reader),
-        label: const Text('Skann vare'),
       ),
       const SizedBox(height: 18),
       Text('Varer', style: Theme.of(context).textTheme.titleLarge),
