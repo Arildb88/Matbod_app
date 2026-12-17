@@ -12,10 +12,18 @@ class _HomeApi extends MatbodApi {
   final withdrawals = <Json>[];
   final products = <Json>[];
   final batches = <Json>[];
+  final stores = <Json>[
+    {'id': 1, 'name': 'Demobod', 'owner': 1},
+  ];
   int expiryWarningDays = 10;
 
   @override
   Future<Json> post(String path, [Json body = const {}]) async {
+    if (path == '/stores') {
+      final id = stores.length + 1;
+      stores.add({'id': id, 'name': body['name'], 'owner': 1});
+      return {'id': id};
+    }
     if (path == '/stores/1/product-images/catalog') return {};
     if (path == '/profile/expiry-warning') {
       expiryWarningDays = body['days'] as int;
@@ -52,13 +60,18 @@ class _HomeApi extends MatbodApi {
     '/stores' => {
       'email': 'test@example.org',
       'expiryWarningDays': expiryWarningDays,
-      'stores': [
-        {'id': 1, 'name': 'Demobod', 'owner': 1},
-      ],
+      'stores': stores,
     },
     '/stores/1/snapshot' => {
       'products': products,
       'batches': batches,
+      'lists': [],
+      'items': [],
+      'lowStock': [],
+    },
+    '/stores/2/snapshot' => {
+      'products': [],
+      'batches': [],
       'lists': [],
       'items': [],
       'lowStock': [],
@@ -69,6 +82,33 @@ class _HomeApi extends MatbodApi {
 
 void main() {
   setUp(() => FlutterSecureStorage.setMockInitialValues({}));
+
+  testWidgets('Bod can create and switch between pantries', (tester) async {
+    final api = _HomeApi();
+    api.products.add({'id': 1, 'name': 'Kaffe', 'quantity': 2, 'minimum': 0});
+    await tester.pumpWidget(
+      MaterialApp(
+        home: HomePage(api: api, onLogout: ({bool revoke = true}) async {}),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Kaffe'), findsOneWidget);
+    await tester.tap(find.text('Boder'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Opprett bod'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).last, 'Vaskerom');
+    await tester.tap(find.text('Lagre'));
+    await tester.pumpAndSettle();
+    expect(find.text('Vaskerom'), findsOneWidget);
+    expect(find.text('Kaffe'), findsNothing);
+    await tester.tap(find.text('Boder'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Demobod'));
+    await tester.pumpAndSettle();
+    expect(find.text('Kaffe'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 
   testWidgets('Ta ut accepts a manually entered barcode without a scanner', (
     tester,

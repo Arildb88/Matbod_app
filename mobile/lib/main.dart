@@ -911,7 +911,46 @@ class _HomePageState extends State<HomePage> {
         join ? 'code' : 'name': val,
       });
       await _loadStores(result['id'] as int);
+      if (mounted) setState(() => _tab = 0);
     });
+  }
+
+  Future<void> _chooseStore() async {
+    final choice = await showModalBottomSheet<({int? storeId})>(
+      context: context,
+      showDragHandle: true,
+      builder: (context) => SafeArea(
+        child: ListView(
+          shrinkWrap: true,
+          children: [
+            for (final store in _stores)
+              ListTile(
+                leading: Icon(
+                  store['id'] == _store?['id']
+                      ? Icons.check_circle_outline
+                      : Icons.kitchen_outlined,
+                ),
+                title: Text(store['name'] as String),
+                selected: store['id'] == _store?['id'],
+                onTap: () =>
+                    Navigator.pop(context, (storeId: store['id'] as int)),
+              ),
+            const Divider(),
+            ListTile(
+              leading: const Icon(Icons.add),
+              title: const Text('Opprett bod'),
+              onTap: () => Navigator.pop(context, (storeId: null)),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (!mounted || choice == null) return;
+    if (choice.storeId == null) {
+      await _createOrJoin(join: false);
+    } else if (choice.storeId != _store?['id']) {
+      await _loadStores(choice.storeId);
+    }
   }
 
   Future<void> _invite(int storeId, BuildContext pageContext) async {
@@ -1395,12 +1434,26 @@ class _HomePageState extends State<HomePage> {
                   color: Color(0xFFCBE5CB),
                 ),
                 const SizedBox(height: 12),
-                Text(
-                  _store!['name'] as String,
-                  style: const TextStyle(
-                    fontSize: 30,
-                    fontWeight: FontWeight.w700,
-                  ),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        _store!['name'] as String,
+                        style: const TextStyle(
+                          fontSize: 30,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                    TextButton.icon(
+                      onPressed: _writing ? null : _chooseStore,
+                      style: TextButton.styleFrom(
+                        foregroundColor: Colors.white,
+                      ),
+                      icon: const Icon(Icons.expand_more),
+                      label: const Text('Boder'),
+                    ),
+                  ],
                 ),
                 const SizedBox(height: 4),
                 Text(
